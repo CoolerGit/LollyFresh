@@ -13,36 +13,57 @@ export const BLE = {
   namePrefix: 'LOLLY',
 };
 
+// Each queued reading carries a client-only id so removal never depends on timestamps being unique.
+type Queued = Reading & { qid: string };
 const qKey = (device: string) => `lf.queue.${device}`;
-const readQueue = (device: string): Reading[] => { try { return JSON.parse(localStorage.getItem(qKey(device)) ?? '[]'); } catch { return []; } };
-const writeQueue = (device: string, q: Reading[]) => {
-  if (q.length) localStorage.setItem(qKey(device), JSON.stringify(q.slice(-5000)));
-  else localStorage.removeItem(qKey(device));
-};
+const rKey = (device: string) => `lf.rejected.${device}`;
+const load = (key: string): Queued[] => { try { return JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { return []; } };
+const save = (key: string, q: Queued[]) => { if (q.length) localStorage.setItem(key, JSON.stringify(q.slice(-5000))); else localStorage.removeItem(key); };
+const readQueue = (device: string) => load(qKey(device));
+export const rejectedCount = (device: string) => load(rKey(device)).length;
+let qidCounter = 0;
+const newQid = () => `${Date.now().toString(36)}-${(qidCounter++).toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+function enqueue(device: string, r: Reading) {
+  const q = readQueue(device);
+  q.push({ ...r, qid: newQid() });
+  save(qKey(device), q);
+  return q.length;
+}
 
 const inFlight = new Set<string>();
 const sizeListeners = new Set<(device: string, n: number) => void>();
 
-/** Upload one batch for a device. One flusher per device at a time; only the readings that
- *  were sent are removed, so readings added during the request are never lost. */
+/** Upload one batch for a device. One flusher per device at a time. Only readings the server
+ *  stored (or already had) leave the queue; readings it could not place in any trip are moved to
+ *  a rejected list and reported, never silently deleted. */
 export async function flushDevice(device: string): Promise<void> {
   if (inFlight.has(device) || !navigator.onLine) return;
   const batch = readQueue(device).slice(0, 200);
   if (!batch.length) return;
   inFlight.add(device);
   try {
-    const res = await fetch('/api/readings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_id: device, readings: batch }) });
-    if (res.ok) {
-      const sent = new Set(batch.map((r) => r.ts));
-      const rest = readQueue(device).filter((r) => !sent.has(r.ts));
-      writeQueue(device, rest);
-      sizeListeners.forEach((l) => l(device, rest.length));
-    }
+    const res = await fetch('/api/readings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ device_id: device, readings: batch.map(({ qid: _q, ...r }) => r) }),
+    });
+    if (!res.ok) return;
+    const out = await res.json().catch(() => null);
+    if (!out || typeof out.accepted !== 'number') return; // unreadable answer: keep everything, retry later
+    const outside = new Set<number>(Array.isArray(out.outside_ts) ? out.outside_ts : []);
+    const sent = new Set(batch.map((r) => r.qid));
+    const rejected = batch.filter((r) => outside.has(r.ts));
+    if (rejected.length) save(rKey(device), [...load(rKey(device)), ...rejected]);
+    const rest = readQueue(device).filter((r) => !sent.has(r.qid));
+    save(qKey(device), rest);
+    sizeListeners.forEach((l) => l(device, rest.length));
   } catch { /* offline or server down: keep the queue, retry next tick */ } finally { inFlight.delete(device); }
 }
 
-/** Upload everything saved for a device. Returns how many readings are still stuck on the phone. */
+/** Upload everything saved for a device. Returns how many readings are still stuck on the phone
+ *  (not uploaded, or rejected by the server as outside every trip). */
 export async function drainDevice(device: string): Promise<number> {
+  const rejectedBefore = rejectedCount(device);
   let left = readQueue(device).length, stalls = 0;
   while (left > 0 && stalls < 10) {
     await flushDevice(device);
@@ -50,7 +71,7 @@ export async function drainDevice(device: string): Promise<number> {
     if (now >= left) { stalls++; await new Promise((r) => setTimeout(r, 300)); }
     left = now;
   }
-  return left;
+  return left + (rejectedCount(device) - rejectedBefore);
 }
 
 /** App-wide: keep uploading every device's saved readings, whichever screen is open. */
@@ -87,6 +108,7 @@ export function useRelay(device: string, refTemp: number) {
   const [mode, setMode] = useState<Mode>('idle');
   const [packets, setPackets] = useState(0);
   const [queued, setQueued] = useState(() => readQueue(device).length);
+  const [rejected, setRejected] = useState(() => rejectedCount(device));
   const [pulse, setPulse] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
   const [error, setError] = useState<string | null>(null);
@@ -95,10 +117,7 @@ export function useRelay(device: string, refTemp: number) {
   const sim = useRef({ target: refTemp + 2, temp: refTemp + 2, knock: false, tiltUntil: 0, lightUntil: 0 });
 
   const push = useCallback((r: Reading) => {
-    const q = readQueue(device);
-    q.push(r);
-    writeQueue(device, q);
-    setQueued(q.length);
+    setQueued(enqueue(device, r));
     setPackets((p) => p + 1);
     setPulse((p) => p + 1);
     setLatest(r);
@@ -107,7 +126,7 @@ export function useRelay(device: string, refTemp: number) {
   const drain = useCallback(() => drainDevice(device), [device]);
 
   useEffect(() => {
-    const onSize = (d: string, n: number) => { if (d === device) setQueued(n); };
+    const onSize = (d: string, n: number) => { if (d === device) { setQueued(n); setRejected(rejectedCount(device)); } };
     const on = () => setOnline(true), off = () => setOnline(false);
     sizeListeners.add(onSize);
     window.addEventListener('online', on); window.addEventListener('offline', off);
@@ -179,5 +198,5 @@ export function useRelay(device: string, refTemp: number) {
 
   useEffect(() => () => { const d = bleDevice.current; bleDevice.current = null; try { d?.gatt?.disconnect(); } catch { /* noop */ } }, []);
 
-  return { mode, packets, queued, pulse, online, error, latest, connectBle, startSim: () => { setError(null); setMode('sim'); }, stop, drain, simControls };
+  return { mode, packets, queued, rejected, pulse, online, error, latest, connectBle, startSim: () => { setError(null); setMode('sim'); }, stop, drain, simControls };
 }

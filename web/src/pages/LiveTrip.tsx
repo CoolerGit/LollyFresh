@@ -43,7 +43,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
     try {
       relay.stop();
       const stuck = await relay.drain();
-      if (stuck > 0) throw new Error(`${stuck} readings are still on this phone and could not upload. Get signal, then end the trip so nothing is lost.`);
+      if (stuck > 0) throw new Error(`${stuck} readings did not reach this trip (no signal, or the server could not match them). They are kept on this phone. Get signal and try again.`);
       await api(`/api/lots/${v.lot.code}/end-trip`, { body: {} });
       toast(`Trip ended. ${v.lot.code} is waiting at ${v.lot.destination}.`);
       navigate(`/lots/${v.lot.code}`);
@@ -114,6 +114,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
             <p className="small num">
               {relay.packets} readings this session. {relay.queued ? `${relay.queued} waiting to upload` : 'All uploaded'}.
               {!relay.online && ' No signal: readings are saved on this phone and upload when signal returns.'}
+              {relay.rejected > 0 && ` ${relay.rejected} readings were outside any trip window for this sensor and are kept on this phone.`}
             </p>
           </section>
         </div>

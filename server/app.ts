@@ -280,14 +280,15 @@ route('POST', '/api/readings', ({ db, body, now }) => {
   const segs = db.prepare(`SELECT id, started_at, ended_at FROM segments WHERE device_id = ? AND kind = 'transit' ORDER BY started_at DESC`).all(device) as { id: number; started_at: number; ended_at: number | null }[];
   const bySeg = new Map<number, Reading[]>();
   let outside = 0;
+  const outsideTs: number[] = [];
   for (const r of readings) {
     const s = segs.find((x) => r.ts >= x.started_at && (x.ended_at === null || r.ts <= x.ended_at));
-    if (!s) { outside++; continue; }
+    if (!s) { outside++; outsideTs.push(r.ts); continue; }
     bySeg.set(s.id, [...(bySeg.get(s.id) ?? []), r]);
   }
   let accepted = 0;
   for (const [id, rs] of bySeg) accepted += insertReadings(db, id, device, rs);
-  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside };
+  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside, outside_ts: outsideTs };
 });
 
 export async function handleApi(db: Db, req: IncomingMessage, res: ServerResponse) {
