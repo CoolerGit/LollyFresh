@@ -42,6 +42,8 @@ test('full journey: farm → factory → store → split → retail leg → deli
 
   const tooMuch = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 40, destination: 'S1' }, { quantity: 20, destination: 'S2' }] });
   assert.equal(tooMuch.status, 400);
+  const tooLittle = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 20, destination: 'S1' }, { quantity: 20, destination: 'S2' }] });
+  assert.equal(tooLittle.status, 400, 'a partial split must not silently drop quantity');
   const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 30, destination: 'Shop 1' }, { quantity: 20, destination: 'Shop 2' }] });
   assert.equal(split.data.codes.length, 2);
 
@@ -69,7 +71,30 @@ test('unknown produce without an LLM gets a cautious generic profile', async () 
   assert.equal(r.data.confidence, 'low');
 });
 
-test('readings for a crate with no open trip are ignored, not stored', async () => {
+test('readings for a crate with no trip are not stored', async () => {
   const r = await call('POST', '/api/readings', { device_id: 'NOPE', stem_c: 5 });
   assert.equal(r.data.accepted, 0);
+  assert.equal(r.data.outside_trip, 1);
+});
+
+test('a batch without device clocks keeps every reading', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Lettuce', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'NOCLOCK' });
+  db.prepare('UPDATE segments SET started_at = started_at - 60000 WHERE device_id = ?').run('NOCLOCK');
+  const r = await call('POST', '/api/readings', { device_id: 'NOCLOCK', readings: [{ stem_c: 1 }, { stem_c: 30, shock_edge: 1 }] });
+  assert.equal(r.data.accepted, 2);
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`);
+});
+
+test('a queue uploaded after the trip ended still lands in that trip', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Lettuce', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'LATE' });
+  const code = c.data.lot.code;
+  db.prepare('UPDATE segments SET started_at = started_at - 120000 WHERE device_id = ?').run('LATE');
+  const t0 = Date.now() - 100_000;
+  await call('POST', `/api/lots/${code}/end-trip`);
+  const late = await call('POST', '/api/readings', { device_id: 'LATE', readings: [0, 1, 2].map((i) => ({ ts: t0 + i * 10_000, stem_c: 2 })) });
+  assert.equal(late.data.accepted, 3);
+  const before = await call('POST', '/api/readings', { device_id: 'LATE', readings: [{ ts: Date.now() - 6 * 3600_000, stem_c: 2 }] });
+  assert.equal(before.data.outside_trip, 1, 'a reading from before any trip is reported, not silently accepted');
+  const v = await call('GET', `/api/lots/${code}`);
+  assert.ok(v.data.estimate.measured_min > 0.3);
 });

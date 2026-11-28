@@ -275,7 +275,7 @@ function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void 
 function SplitFields({ total, unit }: { total: number; unit: string }) {
   return (
     <>
-      <p className="small soft">The lot has {total} {unit}. Each part keeps the full history so far. Leave the third row empty for a two-way split.</p>
+      <p className="small soft">The lot has {total} {unit}. Parts must add up to {total} {unit}. Each part keeps the full history so far. Leave the third row empty for a two-way split.</p>
       {[0, 1, 2].map((i) => (
         <div key={i} className="split2">
           <Field id={`sp-q${i}`} label={`Part ${i + 1} quantity`}><input id={`sp-q${i}`} name={`q${i}`} className="input" inputMode="decimal" defaultValue={i < 2 ? total / 2 : ''} /></Field>

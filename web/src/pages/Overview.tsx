@@ -30,6 +30,7 @@ export function Overview() {
   const lots = (data ?? []).filter((v) => v.lot.status !== 'split');
   const board = [...lots].sort((a, b) => rank(a) - rank(b));
   const atRisk = lots.filter((v) => v.estimate.state === 'risk');
+  const noData = lots.filter((v) => v.estimate.state === 'unknown').length;
   const count = (s: string) => lots.filter((v) => v.lot.status === s || (s === 'in_storage' && v.lot.status === 'arrived')).length;
   const events = lots
     .flatMap((v) => v.recent_events.map((e) => ({ ...e, code: v.lot.code, produce: v.lot.produce_name })))
@@ -58,7 +59,9 @@ export function Overview() {
               <p className="display num" style={{ fontSize: 'var(--t-72)', lineHeight: 1 }}>{atRisk.length}</p>
               <p>{atRisk.length
                 ? atRisk.map((v) => `${v.lot.produce_name} (${v.lot.code})`).join(', ')
-                : 'Every tracked lot has at least a fifth of its shelf life left.'}</p>
+                : noData
+                  ? `No lot is below a fifth of its shelf life. ${noData} lot${noData === 1 ? ' has' : 's have'} no readings yet, so ${noData === 1 ? 'it is' : 'they are'} not counted.`
+                  : 'Every tracked lot has at least a fifth of its shelf life left.'}</p>
             </div>
             <div className="span-7 grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 'var(--s-3)' }}>
               <Stat icon="truck" label="On the road" value={count('in_transit')} />

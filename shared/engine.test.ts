@@ -119,3 +119,30 @@ test('produce names match across plurals and qualifiers', () => {
   assert.ok(!sameProduce('pineapple', 'Apple'));
   assert.equal(genericProfile('durian').source, 'generic');
 });
+
+// Regressions from the Codex adversarial review
+const banana = REFERENCE_PROFILES.find((p) => p.name.startsWith('Banana'))!;
+
+test('below the chilling threshold the range never inverts (low <= high)', () => {
+  const res = segmentResult(banana, transit([r(0, 12), r(10_000, 12)], 0, 10_000), 10_000);
+  assert.ok(res.consumed_low <= res.consumed_high, `${res.consumed_low} > ${res.consumed_high}`);
+  assert.ok(res.chill_min > 0);
+});
+
+test('assumed storage below the chilling threshold records chilling minutes and flags risk', () => {
+  const seg: Segment = { ...transit([]), kind: 'storage', assumed_temp_c: 5, started_at: 0, ended_at: 86_400_000 };
+  const e = estimate(banana, [seg], 0, 100, 86_400_000);
+  close(e.chill_min, 1440);
+  assert.equal(e.state, 'risk');
+});
+
+test('a short segment with no readings is unknown, not free', () => {
+  const res = segmentResult(lettuce, transit([], 0, 20_000), 20_000);
+  assert.ok(res.unknown_min > 0.3);
+  assert.ok(res.consumed_low > 0);
+});
+
+test('a single hot reading then silence charges the worst case at the hot temperature', () => {
+  const res = segmentResult(lettuce, transit([r(0, 30)], 0, 3_600_000), 3_600_000);
+  assert.ok(res.consumed_high > res.consumed_low * 10, 'high bound should use 30 °C, not the ideal');
+});

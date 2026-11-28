@@ -35,10 +35,11 @@ const optReading = (v: unknown, lo: number, hi: number) => {
 };
 const bit = (v: unknown) => (v === 1 || v === true || v === '1' ? 1 : 0);
 
-export function parseReading(raw: any, now: number): Reading {
+/** `fallbackTs` is used when the device sent no usable clock; callers keep it distinct per reading. */
+export function parseReading(raw: any, now: number, fallbackTs = now): Reading {
   const ts = Number(raw?.ts);
   return {
-    ts: Number.isFinite(ts) && ts > now - 7 * 864e5 && ts < now + 5 * 60e3 ? Math.round(ts) : now,
+    ts: Number.isFinite(ts) && ts > now - 7 * 864e5 && ts < now + 5 * 60e3 ? Math.round(ts) : fallbackTs,
     stem_c: optReading(raw?.stem_c, -30, 70), air_c: optReading(raw?.air_c, -30, 70),
     rh_pct: optReading(raw?.rh_pct, 0, 100), photo_adc: optReading(raw?.photo_adc, 0, 4095),
     shock_edge: bit(raw?.shock_edge), tap_edge: bit(raw?.tap_edge), tilt_state: bit(raw?.tilt_state),
@@ -217,7 +218,8 @@ route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
     destination: str(p.destination, `Part ${i + 1} destination`),
   }));
   const total = parsed.reduce((a: number, p: any) => a + p.quantity, 0);
-  if (total > lot.quantity + 1e-9) throw bad(`Parts add up to ${total} ${lot.unit}, more than the lot's ${lot.quantity}.`);
+  if (Math.abs(total - lot.quantity) > 1e-6)
+    throw bad(`Parts add up to ${total} ${lot.unit} but the lot has ${lot.quantity}. Make them add up exactly; put any remainder in its own part.`);
   const open = openSegment(db, lot.id);
   db.exec('BEGIN');
   try {
@@ -271,10 +273,21 @@ route('POST', '/api/readings', ({ db, body, now }) => {
   const device = str(body.device_id, 'device_id', 40);
   const raw = Array.isArray(body.readings) ? body.readings : [body];
   if (raw.length > 500) throw bad('Send at most 500 readings per request.');
-  const seg = db.prepare(`SELECT id FROM segments WHERE device_id = ? AND ended_at IS NULL AND kind = 'transit'`).get(device) as { id: number } | undefined;
-  if (!seg) return { accepted: 0, ignored: raw.length, reason: `No trip is open for crate sensor ${device}.` };
-  const accepted = insertReadings(db, seg.id, device, raw.map((r: any) => parseReading(r, now)));
-  return { accepted, ignored: raw.length - accepted };
+  // Readings without a usable clock get server time, spaced 1 ms apart so a batch never collapses.
+  const readings = raw.map((r: any, i: number) => parseReading(r, now, now - (raw.length - 1 - i)));
+  // Each reading goes to the trip whose time window contains it, so a queue uploaded late
+  // (after the trip ended, or during this sensor's next trip) still lands in the right place.
+  const segs = db.prepare(`SELECT id, started_at, ended_at FROM segments WHERE device_id = ? AND kind = 'transit' ORDER BY started_at DESC`).all(device) as { id: number; started_at: number; ended_at: number | null }[];
+  const bySeg = new Map<number, Reading[]>();
+  let outside = 0;
+  for (const r of readings) {
+    const s = segs.find((x) => r.ts >= x.started_at && (x.ended_at === null || r.ts <= x.ended_at));
+    if (!s) { outside++; continue; }
+    bySeg.set(s.id, [...(bySeg.get(s.id) ?? []), r]);
+  }
+  let accepted = 0;
+  for (const [id, rs] of bySeg) accepted += insertReadings(db, id, device, rs);
+  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside };
 });
 
 export async function handleApi(db: Db, req: IncomingMessage, res: ServerResponse) {

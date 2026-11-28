@@ -21,8 +21,9 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 /** Fraction of reference shelf life spent per minute at temperature t. */
 export function ratePerMin(p: Profile, t: number): number {
   let temp = clamp(t, CONFIG.tempClamp[0], CONFIG.tempClamp[1]);
-  // Below the chilling threshold, colder does not buy extra life (chilling injury instead).
-  if (p.chill_below_c !== null && temp < p.chill_below_c) temp = Math.max(temp, p.ref_temp_c);
+  // Below the chilling threshold, colder buys nothing more (chilling injury instead).
+  // Clamping to the threshold keeps the rate monotonic in temperature, so low <= high always holds.
+  if (p.chill_below_c !== null && temp < p.chill_below_c) temp = p.chill_below_c;
   return Math.pow(p.q10, (temp - p.ref_temp_c) / 10) / (p.shelf_days * 1440);
 }
 
@@ -78,7 +79,8 @@ export function segmentResult(p: Profile, seg: Segment, now: number): SegmentRes
     const min = Math.max(0, end - seg.started_at) / 60_000;
     const t = seg.assumed_temp_c ?? p.ref_temp_c;
     const c = min * ratePerMin(p, t);
-    return { ...base, consumed_low: c, consumed_high: c, assumed_min: min };
+    const chill = p.chill_below_c !== null && t < p.chill_below_c ? min : 0;
+    return { ...base, consumed_low: c, consumed_high: c, assumed_min: min, chill_min: chill };
   }
 
   const rs = seg.readings.filter((r) => r.ts >= seg.started_at && r.ts <= end).sort((a, b) => a.ts - b.ts);
@@ -91,9 +93,10 @@ export function segmentResult(p: Profile, seg: Segment, now: number): SegmentRes
     base.consumed_high += min * Math.max(refRate, lastKnownT === null ? refRate : ratePerMin(p, lastKnownT));
   };
 
-  // Lead-in before the first reading, and the whole segment if there are none.
-  const firstTs = rs[0]?.ts ?? end;
-  if (firstTs - seg.started_at > CONFIG.gapMs) unknown(firstTs - seg.started_at);
+  // No readings at all: the whole segment is unknown, however short.
+  if (!rs.length) { unknown(Math.max(0, end - seg.started_at)); return base; }
+  // Lead-in before the first reading.
+  if (rs[0].ts - seg.started_at > CONFIG.gapMs) unknown(rs[0].ts - seg.started_at);
 
   let tMin = Infinity, tMax = -Infinity, tSum = 0, tMinutes = 0;
   for (let i = 0; i < rs.length - 1; i++) {
@@ -114,8 +117,9 @@ export function segmentResult(p: Profile, seg: Segment, now: number): SegmentRes
       base.rh_min_by_band[rhBand(p, a.rh_pct)] += min;
     }
   }
-  const lastTs = rs.at(-1)?.ts;
-  if (lastTs !== undefined && end - lastTs > CONFIG.gapMs) unknown(end - lastTs);
+  const last = rs[rs.length - 1];
+  if (tempOf(last) !== null) lastKnownT = tempOf(last);
+  if (end - last.ts > CONFIG.gapMs) unknown(end - last.ts);
   if (tMinutes > 0) base.temp = { min: tMin, max: tMax, mean: tSum / tMinutes };
   base.events = handlingEvents(rs);
   return base;
