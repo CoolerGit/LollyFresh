@@ -10,6 +10,7 @@ import { NewLot } from './pages/NewLot.tsx';
 import { LiveTrip } from './pages/LiveTrip.tsx';
 import { LotDetail } from './pages/LotDetail.tsx';
 import { Profiles } from './pages/Profiles.tsx';
+import { startBackgroundUpload } from './relay.ts';
 
 const NAV: { to: string; label: string; icon: IconName }[] = [
   { to: '/', label: 'Overview', icon: 'home-4' },
@@ -53,7 +54,7 @@ function App() {
     <div className="app">
       <a className="skip" href="#main">Skip to content</a>
       <aside className="sidebar">
-        <Link to="/" className="brand"><Logo />LollyFresh</Link>
+        <Link to="/" className="brand" translate="no"><Logo />LollyFresh</Link>
         <nav aria-label="Main">{navLinks}</nav>
         <div className="foot">
           <span className="small soft">Viewing as</span>
@@ -61,7 +62,7 @@ function App() {
         </div>
       </aside>
       <header className="topbar">
-        <Link to="/" className="brand"><Logo />LollyFresh</Link>
+        <Link to="/" className="brand" translate="no"><Logo />LollyFresh</Link>
         <RoleSwitch />
       </header>
       <main id="main" tabIndex={-1} className={`main${trip ? ' no-tabbar' : ''}`}>{el}</main>
@@ -69,6 +70,8 @@ function App() {
     </div>
   );
 }
+
+startBackgroundUpload();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

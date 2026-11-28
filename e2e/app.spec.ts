@@ -19,7 +19,7 @@ test('driver creates a lot, records with the simulator, logs a knock, ends the t
   await expect(page.locator('#nl-produce')).toBeFocused();
 
   await page.locator('#nl-produce').fill('Tomatoes');
-  await expect(page.getByRole('heading', { name: 'Profile we will use' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Profile for this lot' })).toBeVisible();
   await page.locator('#nl-quantity').fill('25');
   await page.locator('#nl-origin').fill('Test farm');
   await page.locator('#nl-destination').fill('Test packhouse');

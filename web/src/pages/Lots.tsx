@@ -50,13 +50,13 @@ export function Lots() {
         </div>
         <div className="field" style={{ minWidth: 'min(320px, 100%)' }}>
           <label htmlFor="lot-q" className="sr-only">Search by code or produce</label>
-          <input id="lot-q" className="input" type="search" placeholder="Search code or produce" value={q}
+          <input id="lot-q" className="input" type="search" placeholder="Search code or produce…" value={q}
             onChange={(e) => { setQ(e.target.value); setUrl(filter, e.target.value); }} />
         </div>
       </div>
 
       {loading && !data ? <Skeletons n={6} /> : rows.length === 0 ? (
-        <Empty title={needle ? `Nothing matches "${q}"` : 'No lots at this stage'}>
+        <Empty title={needle ? `Nothing matches “${q}”` : 'No lots at this stage'}>
           {needle ? 'Check the code on the crate label, or clear the search.' : 'Lots appear here as they move through the chain.'}
         </Empty>
       ) : (

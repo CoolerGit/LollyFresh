@@ -75,7 +75,7 @@ export function NewLot() {
       <div className="page-head">
         <div>
           <h1>New lot</h1>
-          <p className="soft">Load the crate, push the lollipop sensor in, then tell us what you are carrying.</p>
+          <p className="soft">Load the crate, push the lollipop sensor in, then enter what you are carrying.</p>
         </div>
       </div>
       <div className="grid grid-12">
@@ -112,13 +112,13 @@ export function NewLot() {
         <aside className="span-5 stack" aria-live="polite">
           {preview ? (
             <>
-              <h2>Profile we will use</h2>
+              <h2>Profile for this lot</h2>
               <ProfileCard p={preview} />
             </>
           ) : preview === null ? (
             <div className="card quiet stack">
               <h2>New produce</h2>
-              <p>No profile for "{f.produce.trim()}" yet. When you create the lot we will ask the AI provider for one, or fall back to cautious generic values you can edit later.</p>
+              <p>No profile for “{f.produce.trim()}” yet. Creating the lot asks the AI provider for one, or falls back to cautious generic values you can edit later.</p>
             </div>
           ) : (
             <div className="card quiet stack">

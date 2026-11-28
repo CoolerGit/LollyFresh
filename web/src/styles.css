@@ -38,13 +38,14 @@
 @media (min-width: 1200px) { :root { --gutter: var(--s-8); } }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding: 80px 0 96px; -webkit-tap-highlight-color: transparent; }
+a, button, input, select, label { touch-action: manipulation; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
   font: 400 var(--t-16)/1.5 var(--font-ui);
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
-h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; margin: 0; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
 h1 { font-size: var(--t-32); }
 h2 { font-size: var(--t-24); }
 h3 { font-size: var(--t-20); }
@@ -177,7 +178,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 @media (min-width: 1200px) { .toast-wrap { bottom: var(--s-6); left: calc(var(--sidebar) + var(--s-6)); } }
 
-dialog { border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: var(--s-6); max-width: min(560px, calc(100vw - 32px)); width: 100%; background: var(--card); }
+dialog { overscroll-behavior: contain; border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: var(--s-6); max-width: min(560px, calc(100vw - 32px)); width: 100%; background: var(--card); }
 dialog::backdrop { background: rgb(12 12 12 / .5); }
 
 /* ---------- page grid ---------- */
@@ -202,7 +203,7 @@ dialog::backdrop { background: rgb(12 12 12 / .5); }
 @media (hover: hover) { .ticket:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); } }
 .ticket .top { display: flex; justify-content: space-between; align-items: start; gap: var(--s-2); }
 .ticket .code { font: 600 var(--t-14)/1 var(--font-display); letter-spacing: .02em; }
-.ticket .produce { font: 600 var(--t-24)/1.05 var(--font-display); }
+.ticket .produce { font: 600 var(--t-24)/1.05 var(--font-display); overflow-wrap: anywhere; }
 .ticket .days { font: 600 var(--t-48)/0.9 var(--font-display); font-variant-numeric: tabular-nums; }
 .ticket .days small { font: 500 var(--t-14)/1.2 var(--font-ui); display: block; margin-top: var(--s-1); }
 .ticket .meta { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); font-size: var(--t-14); }
@@ -250,7 +251,7 @@ dialog::backdrop { background: rgb(12 12 12 / .5); }
 
 /* ---------- feed / table ---------- */
 .feed { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
-.feed li { display: grid; grid-template-columns: auto 1fr auto; gap: var(--s-3); align-items: center; padding: var(--s-3); border: var(--line); border-radius: var(--r-sm); background: var(--card); }
+.feed li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; overflow-wrap: anywhere; gap: var(--s-3); align-items: center; padding: var(--s-3); border: var(--line); border-radius: var(--r-sm); background: var(--card); }
 .feed .badge { width: 36px; height: 36px; border: var(--line); border-radius: var(--r-sm); display: grid; place-items: center; background: var(--watch); }
 .table-wrap { overflow-x: auto; border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow); background: var(--card); }
 table { width: 100%; border-collapse: collapse; font-size: var(--t-14); }

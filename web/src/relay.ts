@@ -15,7 +15,56 @@ export const BLE = {
 
 const qKey = (device: string) => `lf.queue.${device}`;
 const readQueue = (device: string): Reading[] => { try { return JSON.parse(localStorage.getItem(qKey(device)) ?? '[]'); } catch { return []; } };
-const writeQueue = (device: string, q: Reading[]) => localStorage.setItem(qKey(device), JSON.stringify(q.slice(-5000)));
+const writeQueue = (device: string, q: Reading[]) => {
+  if (q.length) localStorage.setItem(qKey(device), JSON.stringify(q.slice(-5000)));
+  else localStorage.removeItem(qKey(device));
+};
+
+const inFlight = new Set<string>();
+const sizeListeners = new Set<(device: string, n: number) => void>();
+
+/** Upload one batch for a device. One flusher per device at a time; only the readings that
+ *  were sent are removed, so readings added during the request are never lost. */
+export async function flushDevice(device: string): Promise<void> {
+  if (inFlight.has(device) || !navigator.onLine) return;
+  const batch = readQueue(device).slice(0, 200);
+  if (!batch.length) return;
+  inFlight.add(device);
+  try {
+    const res = await fetch('/api/readings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_id: device, readings: batch }) });
+    if (res.ok) {
+      const sent = new Set(batch.map((r) => r.ts));
+      const rest = readQueue(device).filter((r) => !sent.has(r.ts));
+      writeQueue(device, rest);
+      sizeListeners.forEach((l) => l(device, rest.length));
+    }
+  } catch { /* offline or server down: keep the queue, retry next tick */ } finally { inFlight.delete(device); }
+}
+
+/** Upload everything saved for a device. Returns how many readings are still stuck on the phone. */
+export async function drainDevice(device: string): Promise<number> {
+  let left = readQueue(device).length, stalls = 0;
+  while (left > 0 && stalls < 10) {
+    await flushDevice(device);
+    const now = readQueue(device).length;
+    if (now >= left) { stalls++; await new Promise((r) => setTimeout(r, 300)); }
+    left = now;
+  }
+  return left;
+}
+
+/** App-wide: keep uploading every device's saved readings, whichever screen is open. */
+export function startBackgroundUpload() {
+  const tick = () => {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('lf.queue.')) flushDevice(k.slice('lf.queue.'.length));
+    }
+  };
+  setInterval(tick, 3000);
+  window.addEventListener('online', tick);
+  tick();
+}
 
 export function parsePacket(text: string, now = Date.now()): Reading | null {
   try {
@@ -44,7 +93,6 @@ export function useRelay(device: string, refTemp: number) {
   const [latest, setLatest] = useState<Reading | null>(null);
   const bleDevice = useRef<any>(null);
   const sim = useRef({ target: refTemp + 2, temp: refTemp + 2, knock: false, tiltUntil: 0, lightUntil: 0 });
-  const flushing = useRef(false);
 
   const push = useCallback((r: Reading) => {
     const q = readQueue(device);
@@ -56,30 +104,15 @@ export function useRelay(device: string, refTemp: number) {
     setLatest(r);
   }, [device]);
 
-  const flush = useCallback(async () => {
-    if (flushing.current || !navigator.onLine) return;
-    const q = readQueue(device);
-    if (!q.length) return;
-    flushing.current = true;
-    try {
-      const batch = q.slice(0, 200);
-      const res = await fetch('/api/readings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_id: device, readings: batch }) });
-      if (res.ok) {
-        const rest = readQueue(device).slice(batch.length);
-        writeQueue(device, rest);
-        setQueued(rest.length);
-        setError(null);
-      }
-    } catch { /* offline or server down: keep the queue, retry next tick */ } finally { flushing.current = false; }
-  }, [device]);
+  const drain = useCallback(() => drainDevice(device), [device]);
 
   useEffect(() => {
-    const t = setInterval(flush, 3000);
-    const on = () => { setOnline(true); flush(); };
-    const off = () => setOnline(false);
+    const onSize = (d: string, n: number) => { if (d === device) setQueued(n); };
+    const on = () => setOnline(true), off = () => setOnline(false);
+    sizeListeners.add(onSize);
     window.addEventListener('online', on); window.addEventListener('offline', off);
-    return () => { clearInterval(t); window.removeEventListener('online', on); window.removeEventListener('offline', off); };
-  }, [flush]);
+    return () => { sizeListeners.delete(onSize); window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, [device]);
 
   // Simulator: one reading every 2 s, temperature eases toward a target the operator can push around.
   useEffect(() => {
@@ -146,5 +179,5 @@ export function useRelay(device: string, refTemp: number) {
 
   useEffect(() => () => { const d = bleDevice.current; bleDevice.current = null; try { d?.gatt?.disconnect(); } catch { /* noop */ } }, []);
 
-  return { mode, packets, queued, pulse, online, error, latest, connectBle, startSim: () => { setError(null); setMode('sim'); }, stop, flush, simControls };
+  return { mode, packets, queued, pulse, online, error, latest, connectBle, startSim: () => { setError(null); setMode('sim'); }, stop, drain, simControls };
 }

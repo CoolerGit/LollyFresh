@@ -83,7 +83,7 @@ export function Profiles() {
         </div>
         <div className="field" style={{ minWidth: 'min(280px, 100%)' }}>
           <label htmlFor="pq" className="sr-only">Search produce</label>
-          <input id="pq" className="input" type="search" placeholder="Search produce" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input id="pq" className="input" type="search" placeholder="Search produce…" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
       </div>
       {loading && !data ? <Skeletons n={6} /> : list.length === 0 ? (

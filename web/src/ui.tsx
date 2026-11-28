@@ -64,7 +64,7 @@ export function LotTicket({ v, index = 0 }: { v: LotView; index?: number }) {
     <Link to={`/lots/${lot.code}`} className={`ticket state-${e.state} lot-enter`} style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
       aria-label={`${lot.code}, ${lot.produce_name}, ${STATE_LABEL[e.state]}, ${e.state === 'unknown' ? 'no readings yet' : `${f1(e.days_left_low)} to ${f1(e.days_left_high)} days left`}`}>
       <div className="top">
-        <span className="code">{lot.code}</span>
+        <span className="code" translate="no">{lot.code}</span>
         <span className="chip plain">{STATE_LABEL[e.state]}</span>
       </div>
       <div className="produce">{lot.produce_name}</div>

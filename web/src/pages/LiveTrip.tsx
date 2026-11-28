@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { lightBand, rhBand } from '../../../shared/engine.ts';
 import type { Reading } from '../../../shared/types.ts';
 import { api, clock, daysText, f1, Link, navigate, STATE_LABEL, useData, useToast, LEG_LABEL, duration, when, type LotView } from '../lib.tsx';
@@ -29,13 +29,21 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
   const [ending, setEnding] = useState(false);
   const e = v.estimate;
   const r: Reading | null = relay.latest ?? v.last_reading;
+  // Closing the tab drops the Bluetooth link and stops recording: warn first.
+  useEffect(() => {
+    if (relay.mode === 'idle' && relay.queued === 0) return;
+    const warn = (ev: BeforeUnloadEvent) => { ev.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [relay.mode, relay.queued]);
   const events = (v.recent_events ?? []).filter((x) => x.ts >= seg.started_at).slice().reverse();
 
   async function endTrip() {
     setEnding(true);
     try {
-      await relay.flush();
       relay.stop();
+      const stuck = await relay.drain();
+      if (stuck > 0) throw new Error(`${stuck} readings are still on this phone and could not upload. Get signal, then end the trip so nothing is lost.`);
       await api(`/api/lots/${v.lot.code}/end-trip`, { body: {} });
       toast(`Trip ended. ${v.lot.code} is waiting at ${v.lot.destination}.`);
       navigate(`/lots/${v.lot.code}`);
