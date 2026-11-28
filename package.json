@@ -1,0 +1,27 @@
+{
+  "name": "lollyfresh",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch server/index.ts & vite",
+    "dev:web": "vite",
+    "dev:server": "node --watch server/index.ts",
+    "build": "tsc --noEmit -p . && vite build",
+    "start": "node server/index.ts",
+    "test": "node --test \"shared/**/*.test.ts\" \"server/**/*.test.ts\"",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

@@ -1,0 +1,178 @@
+// Deterministic shelf-life engine. Same inputs always give the same numbers.
+// Model: each minute at temperature T spends 1/(shelf_days*1440) of shelf life,
+// scaled by Q10^((T - T_ref)/10). Readings come from the stem probe (near the produce).
+import type { Estimate, HandlingEvent, Profile, Reading, Segment, SegmentResult, FreshState } from './types.ts';
+
+// Calibration knobs. Demo settings from the teammate brief, not biological cutoffs.
+export const CONFIG = {
+  gapMs: 30_000, // gaps longer than this are unknown, not measured
+  knockGroupMs: 250, // shock + tap edges this close are one event
+  tiltMinS: 2, // tilt held this long counts
+  chillFlagMin: 30, // chilling minutes before the lot is flagged at risk
+  spoilCv: 0.2, // item-to-item spread of shelf life (coefficient of variation)
+  light: { dimAdc: 600, brightAdc: 2000, inverted: false }, // HW-486 raw 12-bit bands
+  tempClamp: [-5, 45] as [number, number],
+  rhTolerancePct: 5, // DHT11 accuracy: only flag humidity clearly outside the ideal range
+  tempUncertaintyC: 1, // HW-503 thermistor after a one-point offset check; widens the range honestly
+};
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Fraction of reference shelf life spent per minute at temperature t. */
+export function ratePerMin(p: Profile, t: number): number {
+  let temp = clamp(t, CONFIG.tempClamp[0], CONFIG.tempClamp[1]);
+  // Below the chilling threshold, colder does not buy extra life (chilling injury instead).
+  if (p.chill_below_c !== null && temp < p.chill_below_c) temp = Math.max(temp, p.ref_temp_c);
+  return Math.pow(p.q10, (temp - p.ref_temp_c) / 10) / (p.shelf_days * 1440);
+}
+
+export function lightBand(adc: number): 'dark' | 'dim' | 'bright' {
+  const v = CONFIG.light.inverted ? 4095 - adc : adc;
+  return v >= CONFIG.light.brightAdc ? 'bright' : v >= CONFIG.light.dimAdc ? 'dim' : 'dark';
+}
+
+export function rhBand(p: Profile, rh: number): 'low' | 'normal' | 'high' {
+  if (p.rh_min !== null && rh < p.rh_min - CONFIG.rhTolerancePct) return 'low';
+  if (p.rh_max !== null && rh > p.rh_max + CONFIG.rhTolerancePct) return 'high';
+  return 'normal';
+}
+
+const tempOf = (r: Reading) => (r.stem_c ?? r.air_c);
+
+export function handlingEvents(readings: Reading[]): HandlingEvent[] {
+  const out: HandlingEvent[] = [];
+  let last: HandlingEvent | null = null;
+  let tiltStart: number | null = null;
+  for (const r of readings) {
+    const triggers = [r.shock_edge ? 'shock' : '', r.tap_edge ? 'tap' : ''].filter(Boolean);
+    if (triggers.length) {
+      if (last && r.ts - last.ts <= CONFIG.knockGroupMs) {
+        for (const t of triggers) if (!last.triggers.includes(t)) last.triggers.push(t);
+      } else {
+        last = { ts: r.ts, kind: 'knock', triggers };
+        out.push(last);
+      }
+    }
+    if (r.tilt_state && tiltStart === null) tiltStart = r.ts;
+    if (!r.tilt_state && tiltStart !== null) {
+      const s = (r.ts - tiltStart) / 1000;
+      if (s >= CONFIG.tiltMinS) out.push({ ts: tiltStart, kind: 'tilt', triggers: ['tilt'], duration_s: Math.round(s) });
+      tiltStart = null;
+    }
+  }
+  const tail = readings.at(-1);
+  if (tiltStart !== null && tail && (tail.ts - tiltStart) / 1000 >= CONFIG.tiltMinS)
+    out.push({ ts: tiltStart, kind: 'tilt', triggers: ['tilt'], duration_s: Math.round((tail.ts - tiltStart) / 1000) });
+  return out.sort((a, b) => a.ts - b.ts);
+}
+
+export function segmentResult(p: Profile, seg: Segment, now: number): SegmentResult {
+  const end = seg.ended_at ?? now;
+  const base: SegmentResult = {
+    segment_id: seg.id, kind: seg.kind, leg: seg.leg, started_at: seg.started_at, ended_at: seg.ended_at,
+    consumed_low: 0, consumed_high: 0, measured_min: 0, unknown_min: 0, assumed_min: 0, chill_min: 0,
+    temp: null, light_min: { dark: 0, dim: 0, bright: 0 }, rh_min_by_band: { low: 0, normal: 0, high: 0 }, events: [],
+  };
+
+  if (seg.kind === 'storage') {
+    const min = Math.max(0, end - seg.started_at) / 60_000;
+    const t = seg.assumed_temp_c ?? p.ref_temp_c;
+    const c = min * ratePerMin(p, t);
+    return { ...base, consumed_low: c, consumed_high: c, assumed_min: min };
+  }
+
+  const rs = seg.readings.filter((r) => r.ts >= seg.started_at && r.ts <= end).sort((a, b) => a.ts - b.ts);
+  const refRate = ratePerMin(p, p.ref_temp_c);
+  let lastKnownT: number | null = null;
+  const unknown = (ms: number) => {
+    const min = ms / 60_000;
+    base.unknown_min += min;
+    base.consumed_low += min * refRate;
+    base.consumed_high += min * Math.max(refRate, lastKnownT === null ? refRate : ratePerMin(p, lastKnownT));
+  };
+
+  // Lead-in before the first reading, and the whole segment if there are none.
+  const firstTs = rs[0]?.ts ?? end;
+  if (firstTs - seg.started_at > CONFIG.gapMs) unknown(firstTs - seg.started_at);
+
+  let tMin = Infinity, tMax = -Infinity, tSum = 0, tMinutes = 0;
+  for (let i = 0; i < rs.length - 1; i++) {
+    const a = rs[i], b = rs[i + 1];
+    const dt = b.ts - a.ts;
+    const ta = tempOf(a), tb = tempOf(b);
+    if (ta !== null) lastKnownT = ta;
+    if (dt > CONFIG.gapMs || ta === null) { unknown(dt); continue; }
+    const t = tb === null ? ta : (ta + tb) / 2;
+    const min = dt / 60_000;
+    base.measured_min += min;
+    base.consumed_low += min * ratePerMin(p, t - CONFIG.tempUncertaintyC);
+    base.consumed_high += min * ratePerMin(p, t + CONFIG.tempUncertaintyC);
+    if (p.chill_below_c !== null && t < p.chill_below_c) base.chill_min += min;
+    tMin = Math.min(tMin, t); tMax = Math.max(tMax, t); tSum += t * min; tMinutes += min;
+    if (a.photo_adc !== null) base.light_min[lightBand(a.photo_adc)] += min;
+    if (a.rh_pct !== null) {
+      base.rh_min_by_band[rhBand(p, a.rh_pct)] += min;
+    }
+  }
+  const lastTs = rs.at(-1)?.ts;
+  if (lastTs !== undefined && end - lastTs > CONFIG.gapMs) unknown(end - lastTs);
+  if (tMinutes > 0) base.temp = { min: tMin, max: tMax, mean: tSum / tMinutes };
+  base.events = handlingEvents(rs);
+  return base;
+}
+
+// Standard normal CDF (Abramowitz and Stegun 7.1.26, error < 1.5e-7).
+export function normCdf(x: number): number {
+  const s = x < 0 ? -1 : 1;
+  const z = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * z);
+  const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z);
+  return 0.5 * (1 + s * y);
+}
+
+/** Share of items in a lot past their own shelf life, given the lot's consumed fraction. */
+export const spoiledFraction = (consumed: number) => normCdf((consumed - 1) / CONFIG.spoilCv);
+
+export function stateFor(p: Profile, daysLeftLow: number, chillMin: number, hasData: boolean): FreshState {
+  if (!hasData) return 'unknown';
+  if (chillMin >= CONFIG.chillFlagMin) return 'risk';
+  const share = daysLeftLow / p.shelf_days;
+  return share >= 0.5 ? 'fresh' : share >= 0.2 ? 'watch' : 'risk';
+}
+
+export function estimate(p: Profile, segments: Segment[], initialAgeDays: number, quantity: number, now = Date.now()): Estimate {
+  const results = segments.map((s) => segmentResult(p, s, now));
+  const age = Math.max(0, initialAgeDays) / p.shelf_days;
+  const sum = (k: keyof SegmentResult) => results.reduce((a, r) => a + (r[k] as number), 0);
+  const cLow = age + sum('consumed_low');
+  const cHigh = age + sum('consumed_high');
+  const daysLow = Math.max(0, p.shelf_days * (1 - cHigh));
+  const daysHigh = Math.max(0, p.shelf_days * (1 - cLow));
+  const chill = sum('chill_min');
+  const hasData = results.some((r) => r.measured_min > 0 || r.assumed_min > 0);
+  const fLow = spoiledFraction(cLow), fHigh = spoiledFraction(cHigh);
+
+  const assumptions = [
+    `Q10 ${p.q10} and ${p.shelf_days} days at ${p.ref_temp_c} °C from a ${p.source} profile (${p.confidence} confidence).`,
+    `Shelf life varies about ±${CONFIG.spoilCv * 100}% item to item.`,
+  ];
+  if (initialAgeDays > 0) assumptions.push(`${initialAgeDays} days between harvest and pickup, counted at ideal storage.`);
+  if (sum('assumed_min') > 0) assumptions.push('Storage time uses the temperature the factory entered, not a measurement.');
+  if (sum('measured_min') > 0) assumptions.push(`Readings are taken as accurate to ±${CONFIG.tempUncertaintyC} °C, which sets the range.`);
+  if (sum('unknown_min') > 0) assumptions.push('Gaps without readings are spread between ideal and last-known temperature.');
+
+  return {
+    state: stateFor(p, daysLow, chill, hasData),
+    days_left_low: daysLow, days_left_high: daysHigh,
+    consumed_low: cLow, consumed_high: cHigh,
+    spoiled_fraction_low: fLow, spoiled_fraction_high: fHigh,
+    spoiled_qty_low: quantity * fLow, spoiled_qty_high: quantity * fHigh,
+    measured_min: sum('measured_min'), unknown_min: sum('unknown_min'), assumed_min: sum('assumed_min'),
+    chill_min: chill, events: results.reduce((a, r) => a + r.events.length, 0),
+    segments: results, assumptions,
+    unsupported: [
+      'Knocks and tilts are logged but not subtracted: a switch cannot tell drop height or bruising.',
+      'Humidity and light are shown as bands, not converted into days.',
+    ],
+  };
+}
