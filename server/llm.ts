@@ -68,7 +68,7 @@ export async function aiProfile(name: string): Promise<Profile | null> {
 
 const fmt = (n: number) => n.toFixed(1);
 
-export function templateSummary(lot: Lot, p: Profile, e: Estimate): string {
+function templateSummary(lot: Lot, p: Profile, e: Estimate): string {
   if (e.state === 'unknown') return `${lot.code} has no sensor readings yet, so there is no estimate.`;
   const temps = e.segments.flatMap((s) => (s.temp ? [s.temp] : []));
   const max = temps.length ? Math.max(...temps.map((t) => t.max)) : null;

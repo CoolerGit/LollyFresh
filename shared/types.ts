@@ -25,7 +25,9 @@ export interface Reading {
   photo_adc: number | null; // HW-486, raw 12-bit
   shock_edge: number; // 0/1 within the sample window
   tap_edge: number;
-  tilt_state: number; // 1 = tipped from upright
+  tilt_state?: number; // 1 = tipped from upright; absent when the tilt switch is not wired
+  stem_alarm?: number; // HW-503 digital out: 1 while above its potentiometer threshold; absent when not wired
+  approx_ts?: boolean; // server-internal: ts was derived from age_ms, so a resend can land a few hundred ms off
   source?: 'live' | 'sim';
 }
 
@@ -85,11 +87,10 @@ export interface SegmentResult {
   temp: { min: number; max: number; mean: number } | null;
   light_min: { dark: number; dim: number; bright: number };
   rh_min_by_band: { low: number; normal: number; high: number };
-  /** Minutes where the two probes differed by 3 °C or more. */
+  /** Minutes where crate air and the stem probe differed by 3 °C or more for at least 2 minutes. Diagnostic only. */
   gradient_min: number;
-  /** A transparent, provisional quality reserve used for non-temperature signals. */
-  sensor_penalty: number;
-  sensor_penalties: { humidity: number; light: number; handling: number };
+  /** Folva potatoes only: share of the study's greening benchmark used. Never added to shelf life. */
+  greening_used: number | null;
   events: HandlingEvent[];
 }
 
@@ -109,8 +110,7 @@ export interface Estimate {
   chill_min: number;
   events: number;
   gradient_min: number;
-  sensor_penalty: number;
-  sensor_penalties: { humidity: number; light: number; handling: number };
+  greening_used: number | null;
   /** A conservative operational date, never a food-safety or expiry date. */
   dispatch_by_ts: number | null;
   segments: SegmentResult[];

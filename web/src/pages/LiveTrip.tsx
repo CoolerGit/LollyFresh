@@ -25,6 +25,9 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
   const toast = useToast();
   const seg = v.open_segment!;
   const relay = useRelay(seg.device_id ?? 'unknown', v.profile.ref_temp_c);
+  const { data: device } = useData<DeviceStatus>(seg.device_id ? `/api/devices/${encodeURIComponent(seg.device_id)}` : null, 4000);
+  // The stick can post straight to the server over wifi; then the phone has nothing to relay.
+  const wifiLive = relay.mode === 'idle' && device?.seconds_since_last_packet != null && device.seconds_since_last_packet < 60;
   const confirm = useRef<HTMLDialogElement>(null);
   const [ending, setEnding] = useState(false);
   const e = v.estimate;
@@ -86,8 +89,8 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
             <div className="card-head" style={{ marginBottom: 0 }}>
               <h2 id="conn-h">Sensor {seg.device_id}</h2>
               <span className="row small">
-                <span key={relay.pulse} className={`dotlive${relay.mode === 'idle' ? ' off' : ' pulse'}`} aria-hidden="true" />
-                {relay.mode === 'ble' ? 'Bluetooth connected' : relay.mode === 'sim' ? 'Simulator running' : 'Not connected'}
+                <span key={relay.pulse} className={`dotlive${relay.mode === 'idle' && !wifiLive ? ' off' : ' pulse'}`} aria-hidden="true" />
+                {relay.mode === 'ble' ? 'Bluetooth connected' : relay.mode === 'sim' ? 'Simulator running' : wifiLive ? 'Receiving over wifi' : 'Not connected'}
               </span>
             </div>
             {relay.mode === 'idle' ? (
@@ -126,6 +129,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
             <Tile icon="drop" label={`Humidity, ${rhLabel}`} value={rh !== null ? `${Math.round(rh)}%` : '–'} k={r?.ts} />
             <Tile icon="sun" label="Light" value={r?.photo_adc != null ? cap(lightBand(r.photo_adc)) : '–'} k={r?.ts} />
           </div>
+          <SensorCheck data={device} />
           <section className="card stack" aria-labelledby="ev-h">
             <h2 id="ev-h">Knocks and tilts</h2>
             {events.length === 0 ? <p className="soft">Nothing logged on this trip.</p> : (
@@ -139,7 +143,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
                 ))}
               </ul>
             )}
-            <p className="small soft">Contributes a small, capped quality reserve. This is not a bruise measurement: the hardware reports switch events, not impact force.</p>
+            <p className="small soft">Logged for whoever unloads the crate. They do not change the days left: the switches report events, not force or bruising.</p>
           </section>
           <div className="endbar">
             <button className="btn primary block" onClick={() => confirm.current?.showModal()} disabled={ending}>
@@ -164,6 +168,51 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
 }
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+type SensorStatus = 'ok' | 'missing' | 'waiting' | 'not_seen' | 'not_wired';
+interface DeviceStatus {
+  led: 'green' | 'amber' | 'red' | 'off';
+  seconds_since_last_packet: number | null;
+  sensors: Record<string, { module: string; status: SensorStatus }>;
+}
+const STATUS_TEXT: Record<SensorStatus, [string, string]> = {
+  ok: ['Reporting', 'state-fresh'], missing: ['No value', 'state-risk'], waiting: ['No event yet', 'plain'], not_seen: ['Not heard', 'plain'], not_wired: ['Not wired', 'plain'],
+};
+const LED_TEXT = { green: ['Green: recording', 'state-fresh'], amber: ['Amber: event flagged', 'state-watch'], red: ['Red: sensor fault', 'state-risk'], off: ['Off: no trip', 'plain'] } as const;
+const SENSOR_ORDER: [string, string][] = [
+  ['stem_probe', 'Produce temperature'], ['stem_alarm', 'Probe too-warm alarm'], ['air_temperature', 'Crate air temperature'],
+  ['humidity', 'Humidity'], ['light', 'Light'], ['shock', 'Shock'], ['tap', 'Tap'], ['tilt', 'Tilt'],
+];
+
+/** One row per module on the lollipop, from the server's view of the last packet. */
+function SensorCheck({ data }: { data: DeviceStatus | null }) {
+  if (!data) return null;
+  const [ledText, ledClass] = LED_TEXT[data.led];
+  return (
+    <section className="card stack" aria-labelledby="sc-h">
+      <div className="card-head" style={{ marginBottom: 0 }}>
+        <h2 id="sc-h">Sensor check</h2>
+        <span className={`chip ${ledClass}`}>LED {ledText}</span>
+      </div>
+      <ul className="sensor-list">
+        {SENSOR_ORDER.map(([key, label]) => {
+          const sensor = data.sensors[key];
+          if (!sensor) return null;
+          const [text, cls] = STATUS_TEXT[sensor.status];
+          return (
+            <li key={key} title={sensor.module}>
+              <span><strong>{label}</strong> <span className="tiny soft">{sensor.module.split(' ')[0]}</span></span>
+              <span className={`chip ${cls}`}>{text}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="small soft">
+        {data.seconds_since_last_packet === null ? 'No packet from this sensor yet.' : `Last packet ${data.seconds_since_last_packet} s ago.`} Shock and tap show as reporting once they fire.
+      </p>
+    </section>
+  );
+}
 
 function Tile({ icon, label, value, k }: { icon: 'thermometer' | 'drop' | 'sun'; label: string; value: string; k?: number }) {
   return (

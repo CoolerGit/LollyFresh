@@ -19,13 +19,7 @@ export function tomatoFirmnessRate(tempC: number): { rate: number; interpolated:
   return null;
 }
 
-// Folva: unacceptable visual greening after 32 lit hours at 20 °C, 144 at 6 °C (16 h light/day).
-const FOLVA_BUDGET_MIN: Record<number, number> = { 20: 32 * 60, 6: 144 * 60 };
-
-/** Lit hours left before the study's greening benchmark. Only for a study-matched temperature. */
-export function folvaLitHoursLeft(tempC: 6 | 20, litMinutesSoFar: number): number {
-  return Math.max(0, FOLVA_BUDGET_MIN[tempC] - litMinutesSoFar) / 60;
-}
+// Folva greening lives in engine.ts (folvaBudgetHours) because the engine applies it per reading.
 
 // Red Creole cumulative mass loss % at day 0/50/100/150 under 2 ± 1 °C, 75 ± 1 % RH.
 const ONION_POINTS: [number, number][] = [[0, 0], [50, 2.99], [100, 3.94], [150, 8.65]];

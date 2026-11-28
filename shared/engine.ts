@@ -1,6 +1,8 @@
 // Deterministic shelf-life engine. Same inputs always give the same numbers.
 // Model: each minute at temperature T spends 1/(shelf_days*1440) of shelf life,
-// scaled by Q10^((T - T_ref)/10). Readings come from the stem probe (near the produce).
+// scaled by Q10^((T - T_ref)/10). Temperature comes from the stem probe (HW-503, near the produce).
+// The head's DHT11 reads crate air beside the ESP32, which runs warm, so it is only a fallback for a
+// missing stem reading and a diagnostic for crate gradients (FreshTrace brief: "diagnostic only").
 import type { Estimate, HandlingEvent, Profile, Reading, Segment, SegmentResult, FreshState } from './types.ts';
 
 // Calibration knobs. Demo settings from the teammate brief, not biological cutoffs.
@@ -10,11 +12,14 @@ export const CONFIG = {
   tiltMinS: 2, // tilt held this long counts
   chillFlagMin: 30, // chilling minutes before the lot is flagged at risk
   spoilCv: 0.2, // item-to-item spread of shelf life (coefficient of variation)
-  light: { dimAdc: 600, brightAdc: 2000, inverted: false }, // HW-486 raw 12-bit bands
+  light: { dimAdc: 600, brightAdc: 2000 }, // HW-486 raw 12-bit bands; firmware flips direction (LIGHT_INVERTED)
   tempClamp: [-5, 45] as [number, number],
   rhTolerancePct: 5, // DHT11 accuracy: only flag humidity clearly outside the ideal range
   tempUncertaintyC: 1, // HW-503 thermistor after a one-point offset check; widens the range honestly
-  gradientFlagC: 3, // a crate is thermally uneven above this difference; use the warm probe for the conservative bound
+  airUncertaintyC: 2, // DHT11 datasheet accuracy, used when the stem probe is missing
+  gradientFlagC: 3, // head air vs stem difference worth flagging (diagnostic, never a decay input)
+  gradientMinMin: 2, // ...only when it holds this many minutes
+  dispatchBufferShare: 0.1, // dispatch-by keeps 10% of shelf life in hand, clamped to 0.5 to 3 days
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -29,8 +34,7 @@ export function ratePerMin(p: Profile, t: number): number {
 }
 
 export function lightBand(adc: number): 'dark' | 'dim' | 'bright' {
-  const v = CONFIG.light.inverted ? 4095 - adc : adc;
-  return v >= CONFIG.light.brightAdc ? 'bright' : v >= CONFIG.light.dimAdc ? 'dim' : 'dark';
+  return adc >= CONFIG.light.brightAdc ? 'bright' : adc >= CONFIG.light.dimAdc ? 'dim' : 'dark';
 }
 
 export function rhBand(p: Profile, rh: number): 'low' | 'normal' | 'high' {
@@ -39,41 +43,20 @@ export function rhBand(p: Profile, rh: number): 'low' | 'normal' | 'high' {
   return 'normal';
 }
 
-const tempsOf = (r: Reading): [number, number] | null => {
-  const xs = [r.stem_c, r.air_c].filter((x): x is number => x !== null);
-  return xs.length ? [Math.min(...xs), Math.max(...xs)] : null;
-};
+/** Temperature near the produce and the uncertainty that goes with it. */
+const tempOf = (r: Reading): { t: number; u: number } | null =>
+  r.stem_c !== null ? { t: r.stem_c, u: CONFIG.tempUncertaintyC }
+    : r.air_c !== null ? { t: r.air_c, u: CONFIG.airUncertaintyC } : null;
 
-const crop = (p: Profile) => p.name.toLowerCase().includes('potato') ? 'potato'
-  : p.name.toLowerCase().includes('onion') ? 'onion' : 'tomato';
-
-/** These are deliberately small, capped quality reserves, not measured damage rates.
- * Binary switches cannot report g-force, drop height, or bruise area. Calibrate them against
- * crate trials before treating them as commercial acceptance criteria. */
-function handlingPenalty(p: Profile, events: HandlingEvent[]) {
-  const c = crop(p);
-  const knock = c === 'tomato' ? .002 : c === 'potato' ? .001 : .001;
-  const tilt = c === 'tomato' ? .008 : c === 'potato' ? .005 : .004;
-  return Math.min(.08, events.reduce((sum, e) => sum + (e.kind === 'knock' ? knock : tilt), 0));
+/** Folva study (Larsen and Molteberg 2022): unacceptable greening after about 32 lit hours at 20 °C
+ *  and 144 at 6 °C. Between those two points the budget is interpolated, and that is labelled. */
+export function folvaBudgetHours(tempC: number): number {
+  return clamp(144 - (tempC - 6) * (112 / 14), 32, 144);
 }
 
-function humidityPenaltyRate(p: Profile, band: 'low' | 'high') {
-  // Fraction of the configured life reserved per minute of clearly off-range RH.
-  // The high-RH onion value is intentionally highest because dry onions rely on dry skins.
-  const c = crop(p);
-  const perDay = c === 'onion' ? (band === 'high' ? .020 : .008) : c === 'tomato' ? .010 : .005;
-  return perDay / 1440;
-}
-
-function potatoLightPenalty(temp: number, adc: number, minutes: number) {
-  // Folva study: unacceptable greening around 32 lit hours at 20 C and 144 at 6 C.
-  // The photo sensor has no lux calibration, so dim light is only one-quarter of a lit minute.
-  const band = lightBand(adc);
-  if (band === 'dark') return 0;
-  const lit = minutes * (band === 'bright' ? 1 : .25);
-  const budgetHours = clamp(144 - (temp - 6) * (112 / 14), 32, 144);
-  return lit / (budgetHours * 60);
-}
+/** Folva potatoes only. Dim light is reported but not counted toward greening: the brief gives
+ *  no validated dim-to-bright factor. */
+export const isFolva = (p: Profile) => /potato/i.test(p.name) && /folva/i.test(p.name);
 
 export function handlingEvents(readings: Reading[]): HandlingEvent[] {
   const out: HandlingEvent[] = [];
@@ -108,7 +91,7 @@ export function segmentResult(p: Profile, seg: Segment, now: number): SegmentRes
     segment_id: seg.id, kind: seg.kind, leg: seg.leg, started_at: seg.started_at, ended_at: seg.ended_at,
     consumed_low: 0, consumed_high: 0, measured_min: 0, unknown_min: 0, assumed_min: 0, chill_min: 0,
     temp: null, light_min: { dark: 0, dim: 0, bright: 0 }, rh_min_by_band: { low: 0, normal: 0, high: 0 },
-    gradient_min: 0, sensor_penalty: 0, sensor_penalties: { humidity: 0, light: 0, handling: 0 }, events: [],
+    gradient_min: 0, greening_used: isFolva(p) ? 0 : null, events: [],
   };
 
   if (seg.kind === 'storage') {
@@ -135,41 +118,39 @@ export function segmentResult(p: Profile, seg: Segment, now: number): SegmentRes
   if (rs[0].ts - seg.started_at > CONFIG.gapMs) unknown(rs[0].ts - seg.started_at);
 
   let tMin = Infinity, tMax = -Infinity, tSum = 0, tMinutes = 0;
+  let gradientRun = 0;
+  // Minutes are summed from floats, so an exact 2-minute run can come out a hair under 2.
+  const closeGradientRun = () => { if (gradientRun >= CONFIG.gradientMinMin - 1e-6) base.gradient_min += gradientRun; gradientRun = 0; };
   for (let i = 0; i < rs.length - 1; i++) {
     const a = rs[i], b = rs[i + 1];
     const dt = b.ts - a.ts;
-    const ta = tempsOf(a), tb = tempsOf(b);
-    if (ta !== null) lastKnownT = ta[1];
-    if (dt > CONFIG.gapMs || ta === null) { unknown(dt); continue; }
-    const cool = tb === null ? ta[0] : (ta[0] + tb[0]) / 2;
-    const warm = tb === null ? ta[1] : (ta[1] + tb[1]) / 2;
-    const t = (cool + warm) / 2;
+    const ta = tempOf(a), tb = tempOf(b);
+    if (ta !== null) lastKnownT = ta.t;
+    if (dt > CONFIG.gapMs || ta === null) { closeGradientRun(); unknown(dt); continue; }
+    const t = tb === null ? ta.t : (ta.t + tb.t) / 2;
+    const u = Math.max(ta.u, tb?.u ?? 0);
     const min = dt / 60_000;
     base.measured_min += min;
-    // The bottom probe and top probe form an honest temperature envelope. The warm side
-    // determines the conservative forecast, so a warm pocket cannot be hidden by a cool probe.
-    base.consumed_low += min * ratePerMin(p, cool - CONFIG.tempUncertaintyC);
-    base.consumed_high += min * ratePerMin(p, warm + CONFIG.tempUncertaintyC);
-    if (p.chill_below_c !== null && cool < p.chill_below_c) base.chill_min += min;
-    if (ta[1] - ta[0] >= CONFIG.gradientFlagC) base.gradient_min += min;
+    base.consumed_low += min * ratePerMin(p, t - u);
+    base.consumed_high += min * ratePerMin(p, t + u);
+    if (p.chill_below_c !== null && t < p.chill_below_c) base.chill_min += min;
     tMin = Math.min(tMin, t); tMax = Math.max(tMax, t); tSum += t * min; tMinutes += min;
+    if (a.stem_c !== null && a.air_c !== null && Math.abs(a.air_c - a.stem_c) >= CONFIG.gradientFlagC) gradientRun += min;
+    else closeGradientRun();
     if (a.photo_adc !== null) {
-      base.light_min[lightBand(a.photo_adc)] += min;
-      if (crop(p) === 'potato') base.sensor_penalties.light += potatoLightPenalty(warm, a.photo_adc, min);
+      const band = lightBand(a.photo_adc);
+      base.light_min[band] += min;
+      if (base.greening_used !== null && band === 'bright') base.greening_used += min / (folvaBudgetHours(t) * 60);
     }
-    if (a.rh_pct !== null) {
-      const band = rhBand(p, a.rh_pct);
-      base.rh_min_by_band[band] += min;
-      if (band !== 'normal') base.sensor_penalties.humidity += min * humidityPenaltyRate(p, band);
-    }
+    if (a.rh_pct !== null) base.rh_min_by_band[rhBand(p, a.rh_pct)] += min;
   }
+  closeGradientRun();
   const last = rs[rs.length - 1];
-  if (tempsOf(last) !== null) lastKnownT = tempsOf(last)![1];
+  const lastT = tempOf(last);
+  if (lastT !== null) lastKnownT = lastT.t;
   if (end - last.ts > CONFIG.gapMs) unknown(end - last.ts);
   if (tMinutes > 0) base.temp = { min: tMin, max: tMax, mean: tSum / tMinutes };
   base.events = handlingEvents(rs);
-  base.sensor_penalties.handling = handlingPenalty(p, base.events);
-  base.sensor_penalty = Math.min(.25, base.sensor_penalties.humidity + base.sensor_penalties.light + base.sensor_penalties.handling);
   return base;
 }
 
@@ -185,7 +166,7 @@ export function normCdf(x: number): number {
 /** Share of items in a lot past their own shelf life, given the lot's consumed fraction. */
 export const spoiledFraction = (consumed: number) => normCdf((consumed - 1) / CONFIG.spoilCv);
 
-export function stateFor(p: Profile, daysLeftLow: number, chillMin: number, hasData: boolean): FreshState {
+function stateFor(p: Profile, daysLeftLow: number, chillMin: number, hasData: boolean): FreshState {
   if (!hasData) return 'unknown';
   if (chillMin >= CONFIG.chillFlagMin) return 'risk';
   const share = daysLeftLow / p.shelf_days;
@@ -196,14 +177,8 @@ export function estimate(p: Profile, segments: Segment[], initialAgeDays: number
   const results = segments.map((s) => segmentResult(p, s, now));
   const age = Math.max(0, initialAgeDays) / p.shelf_days;
   const sum = (k: keyof SegmentResult) => results.reduce((a, r) => a + (r[k] as number), 0);
-  const sensorPenalties = results.reduce((a, r) => ({
-    humidity: a.humidity + r.sensor_penalties.humidity,
-    light: a.light + r.sensor_penalties.light,
-    handling: a.handling + r.sensor_penalties.handling,
-  }), { humidity: 0, light: 0, handling: 0 });
-  const sensorPenalty = Math.min(.25, sensorPenalties.humidity + sensorPenalties.light + sensorPenalties.handling);
   const cLow = age + sum('consumed_low');
-  const cHigh = age + sum('consumed_high') + sensorPenalty;
+  const cHigh = age + sum('consumed_high');
   const daysLow = Math.max(0, p.shelf_days * (1 - cHigh));
   const daysHigh = Math.max(0, p.shelf_days * (1 - cLow));
   const chill = sum('chill_min');
@@ -216,12 +191,13 @@ export function estimate(p: Profile, segments: Segment[], initialAgeDays: number
   ];
   if (initialAgeDays > 0) assumptions.push(`${initialAgeDays} days between harvest and pickup, counted at ideal storage.`);
   if (sum('assumed_min') > 0) assumptions.push('Storage time uses the temperature the factory entered, not a measurement.');
-  if (sum('measured_min') > 0) assumptions.push(`Readings are taken as accurate to ±${CONFIG.tempUncertaintyC} °C, which sets the range.`);
+  if (sum('measured_min') > 0) assumptions.push(`Readings are taken as accurate to ±${CONFIG.tempUncertaintyC} °C (stem probe), or ±${CONFIG.airUncertaintyC} °C where only the air probe reported. That sets the range.`);
   if (sum('unknown_min') > 0) assumptions.push('Gaps without readings are spread between ideal and last-known temperature.');
-  if (sum('gradient_min') > 0) assumptions.push(`The probes differed by ${CONFIG.gradientFlagC} °C or more for ${Math.round(sum('gradient_min'))} minutes; the warm side sets the conservative forecast.`);
-  if (sensorPenalty > 0) assumptions.push('Humidity, Folva light exposure, and handling events add a provisional, capped quality reserve. It needs crate-and-cultivar validation.');
-  const dispatchBufferDays = crop(p) === 'tomato' ? 1 : 3;
-  const dispatchBy = hasData ? now + Math.max(0, daysLow - dispatchBufferDays) * 864e5 : null;
+  if (sum('gradient_min') > 0) assumptions.push(`Crate air and the stem probe differed by ${CONFIG.gradientFlagC} °C or more for ${Math.round(sum('gradient_min'))} minutes. Check airflow; the estimate still uses the stem probe.`);
+  const greening = results.some((r) => r.greening_used !== null) ? results.reduce((a, r) => a + (r.greening_used ?? 0), 0) : null;
+  if (greening !== null && greening > 0) assumptions.push("Folva greening counts bright minutes only, against a budget interpolated between the study's 6 °C and 20 °C results.");
+  const bufferDays = clamp(p.shelf_days * CONFIG.dispatchBufferShare, 0.5, 3);
+  const dispatchBy = hasData ? now + Math.max(0, daysLow - bufferDays) * 864e5 : null;
 
   return {
     state: stateFor(p, daysLow, chill, hasData),
@@ -230,11 +206,12 @@ export function estimate(p: Profile, segments: Segment[], initialAgeDays: number
     spoiled_fraction_low: fLow, spoiled_fraction_high: fHigh,
     spoiled_qty_low: quantity * fLow, spoiled_qty_high: quantity * fHigh,
     measured_min: sum('measured_min'), unknown_min: sum('unknown_min'), assumed_min: sum('assumed_min'),
-    chill_min: chill, events: results.reduce((a, r) => a + r.events.length, 0), gradient_min: sum('gradient_min'), sensor_penalty: sensorPenalty, sensor_penalties: sensorPenalties, dispatch_by_ts: dispatchBy,
+    chill_min: chill, events: results.reduce((a, r) => a + r.events.length, 0), gradient_min: sum('gradient_min'),
+    greening_used: greening, dispatch_by_ts: dispatchBy,
     segments: results, assumptions,
     unsupported: [
-      'The mechanical modules are binary switches, not accelerometers. Their small, capped quality reserve is a calibration assumption, not measured bruise severity.',
-      'Light changes the forecast only for Potato (Folva) and is based on relative brightness, not calibrated lux or sunlight dose.',
+      'Knocks and tilts are logged but not subtracted: the switches report events, not drop height, force or bruising.',
+      'Humidity and light are shown as bands, not converted into days. Folva greening is reported separately in lit hours.',
     ],
   };
 }

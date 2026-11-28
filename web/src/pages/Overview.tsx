@@ -58,7 +58,7 @@ export function Overview() {
               </div>
               <p className="display num" style={{ fontSize: 'var(--t-72)', lineHeight: 1 }}>{atRisk.length}</p>
               <p>{atRisk.length
-                ? atRisk.map((v) => `${v.lot.produce_name} (${v.lot.code})`).join(', ')
+                ? atRisk.map((v) => `${v.lot.code} ${v.lot.produce_name}`).join(', ')
                 : noData
                   ? `No lot is below a fifth of its shelf life. ${noData} lot${noData === 1 ? ' has' : 's have'} no readings yet, so ${noData === 1 ? 'it is' : 'they are'} not counted.`
                   : 'Every tracked lot has at least a fifth of its shelf life left.'}</p>

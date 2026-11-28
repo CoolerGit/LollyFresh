@@ -65,10 +65,13 @@ test('validation errors name the field', async () => {
   assert.equal((await call('GET', '/api/lots/LF-0000')).status, 404);
 });
 
-test('only the three researched produce profiles can be created', async () => {
-  const r = await call('POST', '/api/profiles/resolve', { name: 'Durian', create: true });
-  assert.equal(r.status, 400);
-  assert.match(r.data.error, /Tomato/);
+test('any produce gets a profile: the study crops are references, others fall back safely without an LLM', async () => {
+  const durian = await call('POST', '/api/profiles/resolve', { name: 'Durian', create: true });
+  assert.equal(durian.status, 200);
+  assert.equal(durian.data.source, 'generic');
+  assert.equal(durian.data.confidence, 'low');
+  const tomato = await call('POST', '/api/profiles/resolve', { name: 'Tomatoes' });
+  assert.equal(tomato.data.source, 'reference');
 });
 
 test('readings for a crate with no trip are not stored', async () => {
@@ -97,4 +100,100 @@ test('a queue uploaded after the trip ended still lands in that trip', async () 
   assert.equal(before.data.outside_trip, 1, 'a reading from before any trip is reported, not silently accepted');
   const v = await call('GET', `/api/lots/${code}`);
   assert.ok(v.data.estimate.measured_min > 0.3);
+});
+
+test('sensor check works before any trip exists (hardware bring-up)', async () => {
+  const before = await call('GET', '/api/devices/BENCH-1');
+  assert.equal(before.data.sensors.stem_probe.status, 'not_seen');
+  const post = await call('POST', '/api/readings', { device_id: 'BENCH-1', stem_c: 21.5, air_c: 24, rh_pct: 60, photo_adc: 2500, stem_alarm: 1 });
+  assert.equal(post.data.accepted, 0, 'no trip, so nothing is stored');
+  assert.equal(post.data.led, 'off', 'LED is off without a trip');
+  const after = await call('GET', '/api/devices/BENCH-1');
+  const s = after.data.sensors;
+  assert.equal(s.stem_probe.value, 21.5);
+  assert.equal(s.stem_alarm.value, 1);
+  assert.equal(s.humidity.status, 'ok');
+  assert.equal(s.light.band, 'bright');
+  assert.equal(s.shock.status, 'waiting', 'no knock seen yet');
+  assert.equal(after.data.recording, false);
+  const list = await call('GET', '/api/devices');
+  assert.ok(list.data.some((d: any) => d.device_id === 'BENCH-1'));
+});
+
+test('LED: green while recording, amber after a knock, red when both temperatures drop out', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'LED-1' });
+  const ok = await call('POST', '/api/readings', { device_id: 'LED-1', stem_c: 11, air_c: 12, rh_pct: 92, photo_adc: 100 });
+  assert.equal(ok.data.led, 'green');
+  const knock = await call('POST', '/api/readings', { device_id: 'LED-1', stem_c: 11, air_c: 12, shock_edge: 1 });
+  assert.equal(knock.data.led, 'amber');
+  const status = await call('GET', '/api/devices/LED-1');
+  assert.equal(status.data.recording, true);
+  assert.equal(status.data.lot_code, c.data.lot.code);
+  assert.equal(status.data.sensors.shock.status, 'ok');
+  const fault = await call('POST', '/api/readings', { device_id: 'LED-1', rh_pct: 92 });
+  assert.equal(fault.data.led, 'red');
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`);
+});
+
+test('HW-503 digital alarm is stored with the reading', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Onions', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'ALARM-1' });
+  db.prepare('UPDATE segments SET started_at = started_at - 60000 WHERE device_id = ?').run('ALARM-1');
+  await call('POST', '/api/readings', { device_id: 'ALARM-1', readings: [{ ts: Date.now() - 20_000, stem_c: 30, stem_alarm: 1 }, { ts: Date.now() - 10_000, stem_c: 30 }] });
+  const row = db.prepare('SELECT stem_alarm FROM readings r JOIN segments s ON s.id = r.segment_id WHERE s.device_id = ? ORDER BY r.ts').all('ALARM-1') as { stem_alarm: number }[];
+  assert.deepEqual(row.map((x) => x.stem_alarm), [1, 0]);
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`);
+});
+
+test('a malformed escape in the address is a 400, not a crash', async () => {
+  assert.equal((await call('GET', '/api/devices/%E0%A4%A')).status, 400);
+  assert.equal((await call('GET', '/api/lots/%E0%A4%A')).status, 400);
+});
+
+test('wifi readings with age_ms keep their real timing (ESP32 offline backlog)', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'AGE-1' });
+  db.prepare('UPDATE segments SET started_at = started_at - 120000 WHERE device_id = ?').run('AGE-1');
+  const r = await call('POST', '/api/readings', { device_id: 'AGE-1', readings: [{ stem_c: 9, age_ms: 60_000 }, { stem_c: 9, age_ms: 50_000 }, { stem_c: 9, age_ms: 0 }] });
+  assert.equal(r.data.accepted, 3);
+  const ts = (db.prepare('SELECT r.ts FROM readings r JOIN segments s ON s.id = r.segment_id WHERE s.device_id = ? ORDER BY r.ts').all('AGE-1') as { ts: number }[]).map((x) => x.ts);
+  assert.ok(Math.abs((ts[1] - ts[0]) - 10_000) < 50, 'samples stay 10 s apart');
+  assert.ok(Math.abs((ts[2] - ts[1]) - 50_000) < 50);
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`);
+});
+
+test('sensor check says "not wired" for optional modules the firmware leaves out', async () => {
+  await call('POST', '/api/readings', { device_id: 'WIRE-1', stem_c: 20, air_c: 21, rh_pct: 60, shock_edge: 0, tap_edge: 0 });
+  const s = (await call('GET', '/api/devices/WIRE-1')).data.sensors;
+  assert.equal(s.tilt.status, 'not_wired');
+  assert.equal(s.stem_alarm.status, 'not_wired');
+  assert.equal(s.stem_probe.status, 'ok');
+  await call('POST', '/api/readings', { device_id: 'WIRE-1', stem_c: 20, tilt_state: 0 });
+  assert.equal((await call('GET', '/api/devices/WIRE-1')).data.sensors.tilt.status, 'ok');
+});
+
+test('a resent age_ms batch (lost reply) is not stored twice', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 5, origin: 'a', destination: 'b', driver: 'c', device_id: 'RESEND-1' });
+  db.prepare('UPDATE segments SET started_at = started_at - 120000 WHERE device_id = ?').run('RESEND-1');
+  const batch = [{ stem_c: 9, age_ms: 40_000 }, { stem_c: 9, age_ms: 30_000 }];
+  assert.equal((await call('POST', '/api/readings', { device_id: 'RESEND-1', readings: batch })).data.accepted, 2);
+  // Same samples 300 ms later: age grew by the device's clock, server's clock moved slightly differently.
+  const again = batch.map((r) => ({ ...r, age_ms: r.age_ms + 250 }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await call('POST', '/api/readings', { device_id: 'RESEND-1', readings: again })).data.accepted, 0);
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`);
+});
+
+test('two lots for the same busy sensor: the second is refused and leaves no orphan lot', async () => {
+  const before = (db.prepare('SELECT COUNT(*) n FROM lots').get() as { n: number }).n;
+  const [a, b] = await Promise.all([
+    call('POST', '/api/lots', { produce: 'Kiwi', quantity: 1, origin: 'a', destination: 'b', driver: 'c', device_id: 'RACE-1' }),
+    call('POST', '/api/lots', { produce: 'Kiwi', quantity: 1, origin: 'a', destination: 'b', driver: 'c', device_id: 'RACE-1' }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal((db.prepare('SELECT COUNT(*) n FROM lots').get() as { n: number }).n, before + 1);
+  assert.equal((db.prepare("SELECT COUNT(*) n FROM profiles WHERE name = 'Kiwi'").get() as { n: number }).n, 1);
+});
+
+test('unwired light sensor reads "not wired", not a fault', async () => {
+  await call('POST', '/api/readings', { device_id: 'NOLIGHT-1', stem_c: 20, air_c: 21, rh_pct: 60, shock_edge: 0, tap_edge: 0 });
+  assert.equal((await call('GET', '/api/devices/NOLIGHT-1')).data.sensors.light.status, 'not_wired');
 });

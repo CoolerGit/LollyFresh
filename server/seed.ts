@@ -11,7 +11,7 @@ function rng(seed: number) {
   return () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
 }
 
-export function synth(start: number, minutes: number, temp: (m: number) => number, opts: { seed: number; knocks?: number[]; tilt?: [number, number]; rh?: number; light?: (m: number) => number }): Reading[] {
+function synth(start: number, minutes: number, temp: (m: number) => number, opts: { seed: number; knocks?: number[]; tilt?: [number, number]; rh?: number; light?: (m: number) => number; airOffset?: (m: number) => number }): Reading[] {
   const rand = rng(opts.seed);
   const out: Reading[] = [];
   for (let s = 0; s <= minutes * 60; s += 10) {
@@ -21,7 +21,7 @@ export function synth(start: number, minutes: number, temp: (m: number) => numbe
     out.push({
       ts: start + s * 1000,
       stem_c: +t.toFixed(2),
-      air_c: +(t + 1.5 + (rand() - 0.5) * 0.6).toFixed(1),
+      air_c: +(t + (opts.airOffset ? opts.airOffset(m) : 1.5) + (rand() - 0.5) * 0.6).toFixed(1),
       rh_pct: Math.round((opts.rh ?? 88) + (rand() - 0.5) * 6),
       photo_adc: Math.round(opts.light ? opts.light(m) : 180 + rand() * 120),
       shock_edge: knock, tap_edge: knock && rand() > 0.4 ? 1 : 0,
@@ -60,7 +60,7 @@ export function seedDemo(db: Db, now = Date.now()) {
     const start = now - 200 * MIN;
     const id = lot(db, 'LF-3315', 'Potato (Folva)', 40, 'Genting farm', 'Johor packhouse', 3, 'in_transit', start);
     const s = seg(db, id, 'transit', start, null, { leg: 'farm_factory', device: 'LOLLY-12', driver: 'Mei Ling T.' });
-    insertReadings(db, s, 'LOLLY-12', synth(start, 200, (m) => Math.min(27, 6 + m * 0.25), { seed: 12, knocks: [15, 16, 90, 131], tilt: [70, 72], rh: 78, light: (m) => (m > 100 && m < 104 ? 2600 : 200) }));
+    insertReadings(db, s, 'LOLLY-12', synth(start, 200, (m) => Math.min(27, 6 + m * 0.25), { seed: 12, knocks: [15, 16, 90, 131], tilt: [70, 72], rh: 78, light: (m) => (m > 100 && m < 104 ? 2600 : 200), airOffset: (m) => (m > 110 && m < 150 ? 4.5 : 1.5) }));
   }
   // 3. Dry Red Creole onions arrived yesterday, now in storage.
   {

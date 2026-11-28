@@ -53,10 +53,7 @@ export function Skeletons({ n = 3 }: { n?: number }) {
   return <div className="grid grid-3" aria-busy="true" aria-label="Loading">{Array.from({ length: n }, (_, i) => <div key={i} className="skeleton" />)}</div>;
 }
 
-export function Days({ e, unit = true }: { e: Estimate; unit?: boolean }) {
-  if (e.state === 'unknown') return <>–</>;
-  return <>{f1(e.days_left_low)}{unit && <span className="sr-only"> to {f1(e.days_left_high)} days</span>}</>;
-}
+
 
 export function LotTicket({ v, index = 0 }: { v: LotView; index?: number }) {
   const { lot, estimate: e } = v;
@@ -69,7 +66,7 @@ export function LotTicket({ v, index = 0 }: { v: LotView; index?: number }) {
       </div>
       <div className="produce">{lot.produce_name}</div>
       <div className="days">
-        <Days e={e} unit={false} />
+        {e.state === 'unknown' ? '–' : f1(e.days_left_low)}
         <small>{e.state === 'unknown' ? 'waiting for readings' : f1(e.days_left_low) === f1(e.days_left_high) ? 'days left' : `to ${f1(e.days_left_high)} days left`}</small>
       </div>
       <div className="perf" aria-hidden="true" />

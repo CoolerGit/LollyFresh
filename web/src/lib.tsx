@@ -82,7 +82,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 export const useRole = () => useContext(RoleCtx);
 
 // ---------- toast ----------
-type Toast = { id: number; text: string; error?: boolean };
+type Toast = { id: number; text: string; error?: boolean; leaving?: boolean };
 const ToastCtx = createContext<(text: string, error?: boolean) => void>(() => {});
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -90,13 +90,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((text: string, error = false) => {
     const t = { id: ++id.current, text, error };
     setToasts((ts) => [...ts.slice(-2), t]);
-    setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== t.id)), error ? 6000 : 3500);
+    const life = error ? 6000 : 3500;
+    setTimeout(() => setToasts((ts) => ts.map((x) => (x.id === t.id ? { ...x, leaving: true } : x))), life);
+    setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== t.id)), life + 160);
   }, []);
   return (
     <ToastCtx.Provider value={push}>
       {children}
       <div className="toast-wrap" aria-live="polite" role="status">
-        {toasts.map((t) => <div key={t.id} className={`toast${t.error ? ' error' : ''}`}>{t.text}</div>)}
+        {toasts.map((t) => <div key={t.id} className={`toast${t.error ? ' error' : ''}${t.leaving ? ' leaving' : ''}`}>{t.text}</div>)}
       </div>
     </ToastCtx.Provider>
   );
@@ -119,11 +121,6 @@ export function duration(min: number) {
   const h = Math.floor(min / 60), m = Math.round(min % 60);
   if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
   return `${f1(min / 1440)} days`;
-}
-export function ago(ts: number) {
-  const s = (Date.now() - ts) / 1000;
-  if (s < 60) return 'just now';
-  return `${duration(s / 60)} ago`;
 }
 
 export const STATE_LABEL: Record<FreshState, string> = { fresh: 'Fresh', watch: 'Watch', risk: 'At risk', unknown: 'No data' };

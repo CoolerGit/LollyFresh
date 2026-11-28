@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Reading } from '../../shared/types.ts';
 
 /** BLE contract for the ESP32 firmware. Each notification is one UTF-8 JSON reading:
- *  {"stem_c":4.2,"air_c":6.1,"rh_pct":91,"photo_adc":210,"shock_edge":0,"tap_edge":0,"tilt_state":0,"age_ms":0}
+ *  {"stem_c":4.2,"air_c":6.1,"rh_pct":91,"photo_adc":210,"shock_edge":0,"tap_edge":0,"tilt_state":0,"stem_alarm":0,"age_ms":0}
  *  age_ms = how long ago the sample was taken (non-zero when replaying its own buffer after a reconnect). */
 export const BLE = {
   service: '4c4f4c4c-5946-5245-5348-000000000001',
@@ -94,7 +94,10 @@ export function parsePacket(text: string, now = Date.now()): Reading | null {
     const age = n(j.age_ms) ?? 0;
     return {
       ts: Math.round(now - Math.max(0, age)), stem_c: n(j.stem_c), air_c: n(j.air_c), rh_pct: n(j.rh_pct), photo_adc: n(j.photo_adc),
-      shock_edge: j.shock_edge ? 1 : 0, tap_edge: j.tap_edge ? 1 : 0, tilt_state: j.tilt_state ? 1 : 0, source: 'live',
+      shock_edge: j.shock_edge ? 1 : 0, tap_edge: j.tap_edge ? 1 : 0, source: 'live',
+      // Absent means the module is not wired: keep it absent so the sensor check can say so.
+      ...(j.tilt_state != null ? { tilt_state: j.tilt_state ? 1 : 0 } : {}),
+      ...(j.stem_alarm != null ? { stem_alarm: j.stem_alarm ? 1 : 0 } : {}),
     };
   } catch { return null; }
 }

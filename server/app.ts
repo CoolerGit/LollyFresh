@@ -1,17 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { estimate } from '../shared/engine.ts';
-import { REFERENCE_PROFILES, sameProduce } from '../shared/profiles.ts';
+import { REFERENCE_PROFILES, genericProfile, sameProduce } from '../shared/profiles.ts';
 import type { Leg, Lot, Profile, Reading, Segment } from '../shared/types.ts';
 import {
   type Db, getLot, getLotByCode, getProfile, insertProfile, insertReadings, listProfiles, lotHistory, openSegment, updateProfile,
 } from './db.ts';
 import { aiProfile, aiSummary, llmConfigured, validateProfile } from './llm.ts';
+import { deviceStatus, ledFor, listDevices, notePackets } from './devices.ts';
 
-export class HttpError extends Error {
+class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 const bad = (msg: string) => new HttpError(400, msg);
+/** URL path parameter, decoded. A malformed escape is the caller's mistake, so it is a 400. */
+const param = (v: string) => { try { return decodeURIComponent(v); } catch { throw bad('The address contains an invalid % escape.'); } };
 
 // ---------- input validation (trust boundary) ----------
 const str = (v: unknown, field: string, max = 80, required = true): string => {
@@ -38,11 +41,19 @@ const bit = (v: unknown) => (v === 1 || v === true || v === '1' ? 1 : 0);
 /** `fallbackTs` is used when the device sent no usable clock; callers keep it distinct per reading. */
 export function parseReading(raw: any, now: number, fallbackTs = now): Reading {
   const ts = Number(raw?.ts);
+  // age_ms: how long ago a clock-less device (the ESP32) took the sample, so a buffered
+  // backlog uploaded after a hotspot drop keeps its real timing.
+  const age = Number(raw?.age_ms);
+  const time = Number.isFinite(ts) && ts > now - 7 * 864e5 && ts < now + 5 * 60e3 ? Math.round(ts)
+    : Number.isFinite(age) && age >= 0 && age < 7 * 864e5 ? Math.round(now - age)
+      : fallbackTs;
+  const approx = !(Number.isFinite(ts) && time === Math.round(ts)) && Number.isFinite(age) && age >= 0;
   return {
-    ts: Number.isFinite(ts) && ts > now - 7 * 864e5 && ts < now + 5 * 60e3 ? Math.round(ts) : fallbackTs,
+    ts: time,
+    ...(approx ? { approx_ts: true } : {}),
     stem_c: optReading(raw?.stem_c, -30, 70), air_c: optReading(raw?.air_c, -30, 70),
     rh_pct: optReading(raw?.rh_pct, 0, 100), photo_adc: optReading(raw?.photo_adc, 0, 4095),
-    shock_edge: bit(raw?.shock_edge), tap_edge: bit(raw?.tap_edge), tilt_state: bit(raw?.tilt_state),
+    shock_edge: bit(raw?.shock_edge), tap_edge: bit(raw?.tap_edge), tilt_state: bit(raw?.tilt_state), stem_alarm: bit(raw?.stem_alarm),
     source: raw?.source === 'sim' ? 'sim' : 'live',
   };
 }
@@ -52,10 +63,14 @@ export function resolveProfile(db: Db, name: string): Profile | null {
   return listProfiles(db).find((p) => sameProduce(p.name, name)) ?? null;
 }
 
-export async function findOrCreateProfile(db: Db, name: string): Promise<Profile> {
+async function findOrCreateProfile(db: Db, name: string): Promise<Profile> {
   const found = resolveProfile(db, name);
   if (found) return found;
-  throw bad('FreshTrace currently supports Tomato (firm-ripe), Potato (Folva), and Onion (Red Creole, dry) only.');
+  // Any produce: the three study-backed crops are reference profiles; everything else comes from
+  // the LLM (validated and clamped), or a cautious generic profile when no provider is configured.
+  const ai = await aiProfile(name);
+  // Another request may have created it while the LLM was answering.
+  return resolveProfile(db, name) ?? insertProfile(db, ai ?? genericProfile(name));
 }
 
 function newCode(db: Db): string {
@@ -115,7 +130,7 @@ async function body(req: IncomingMessage): Promise<any> {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw bad('Body must be valid JSON.'); }
 }
 
-export function send(res: ServerResponse, status: number, data: unknown) {
+function send(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(data));
 }
@@ -171,19 +186,24 @@ route('POST', '/api/lots', async ({ db, body, now }) => {
   const driver = str(body.driver, 'Driver', 60);
   const device = str(body.device_id, 'Crate sensor ID', 40);
   const age = numIn(body.initial_age_days, 'Days since harvest', 0, 365, false) ?? 0;
-  const busy = deviceBusy(db, device);
-  if (busy) throw new HttpError(409, `Crate sensor ${device} is already recording lot ${busy.code}. End that trip first.`);
+  // The profile lookup may wait on the LLM, so it happens first. Everything after it is synchronous,
+  // so no other request can slip between the busy check and the insert.
   const profile = await findOrCreateProfile(db, produce);
   const code = newCode(db);
-  const res = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, initial_age_days, status, created_at)
-    VALUES (?,?,?,?,?,?,?,?, 'in_transit', ?)`).run(code, profile.id!, produce, quantity, unit, origin, destination, age, now);
-  startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now);
+  db.exec('BEGIN');
+  try {
+    const res = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, initial_age_days, status, created_at)
+      VALUES (?,?,?,?,?,?,?,?, 'in_transit', ?)`).run(code, profile.id!, produce, quantity, unit, origin, destination, age, now);
+    startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now); // throws 409 if the sensor is busy
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLotByCode(db, code)!, now, true);
 });
 
 const lotOr404 = (db: Db, code: string) => {
-  const lot = getLotByCode(db, decodeURIComponent(code).toUpperCase());
-  if (!lot) throw new HttpError(404, `No lot with code ${decodeURIComponent(code)}. Check the code on the crate label.`);
+  const c = param(code);
+  const lot = getLotByCode(db, c.toUpperCase());
+  if (!lot) throw new HttpError(404, `No lot with code ${c}. Check the code on the crate label.`);
   return lot;
 };
 
@@ -274,6 +294,10 @@ route('POST', '/api/readings', ({ db, body, now }) => {
   if (raw.length > 500) throw bad('Send at most 500 readings per request.');
   // Readings without a usable clock get server time, spaced 1 ms apart so a batch never collapses.
   const readings = raw.map((r: any, i: number) => parseReading(r, now, now - (raw.length - 1 - i)));
+  // Firmware leaves out tilt_state / stem_alarm when that module is not wired; remember which arrived.
+  const newestRaw = raw[raw.length - 1];
+  const sent = newestRaw && typeof newestRaw === 'object' ? Object.keys(newestRaw) : [];
+  notePackets(device, readings, now, sent);
   // Each reading goes to the trip whose time window contains it, so a queue uploaded late
   // (after the trip ended, or during this sensor's next trip) still lands in the right place.
   const segs = db.prepare(`SELECT id, started_at, ended_at FROM segments WHERE device_id = ? AND kind = 'transit' ORDER BY started_at DESC`).all(device) as { id: number; started_at: number; ended_at: number | null }[];
@@ -287,8 +311,13 @@ route('POST', '/api/readings', ({ db, body, now }) => {
   }
   let accepted = 0;
   for (const [id, rs] of bySeg) accepted += insertReadings(db, id, device, rs);
-  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside, outside_ts: outsideTs };
+  // led tells the ESP32 which colour to show on the HW-479, so it needs no second request.
+  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside, outside_ts: outsideTs, led: ledFor(db, device, now) };
 });
+
+// Hardware bring-up and the LED: every module's last value and status, with or without a trip.
+route('GET', '/api/devices', ({ db, now }) => listDevices(db, now));
+route('GET', '/api/devices/:id', ({ db, params, now }) => deviceStatus(db, str(param(params[0]), 'device_id', 40), now));
 
 export async function handleApi(db: Db, req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');

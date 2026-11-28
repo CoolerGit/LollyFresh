@@ -28,7 +28,7 @@
   --shadow: 4px 4px 0 var(--ink);
   --shadow-sm: 2px 2px 0 var(--ink);
   --shadow-lg: 6px 6px 0 var(--ink);
-  --ease: cubic-bezier(.2, .8, .2, 1);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1); /* strong ease-out (animate skill) */
   --gutter: var(--s-4);
   --pad: var(--s-4);
   --sidebar: 248px;
@@ -45,7 +45,7 @@ body {
   font: 400 var(--t-16)/1.5 var(--font-ui);
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
-h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; margin: 0; text-wrap: balance; overflow-wrap: break-word; }
 h1 { font-size: var(--t-32); }
 h2 { font-size: var(--t-24); }
 h3 { font-size: var(--t-20); }
@@ -173,18 +173,48 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 .toast-wrap { position: fixed; z-index: 50; left: var(--s-4); right: var(--s-4); bottom: calc(var(--tabbar-h) + var(--s-4)); display: grid; justify-items: center; pointer-events: none; }
-.toast { pointer-events: auto; background: var(--ink); color: var(--card); border: var(--line); border-radius: var(--r-md); padding: var(--s-3) var(--s-4); box-shadow: 4px 4px 0 var(--cobalt); max-width: 480px; animation: toast-in 200ms var(--ease); }
+.toast {
+  pointer-events: auto; background: var(--ink); color: var(--card); border: var(--line); border-radius: var(--r-md);
+  padding: var(--s-3) var(--s-4); box-shadow: 4px 4px 0 var(--cobalt); max-width: 480px;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+}
+@starting-style { .toast { opacity: 0; transform: translateY(8px); } }
+.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: 150ms; } /* leaves the way it came */
 .toast.error { background: var(--risk); color: var(--ink); box-shadow: var(--shadow); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 @media (min-width: 1200px) { .toast-wrap { bottom: var(--s-6); left: calc(var(--sidebar) + var(--s-6)); } }
 
 dialog { overscroll-behavior: contain; border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: var(--s-6); max-width: min(560px, calc(100vw - 32px)); width: 100%; background: var(--card); }
 dialog::backdrop { background: rgb(12 12 12 / .5); }
+dialog, dialog::backdrop {
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease), overlay 200ms allow-discrete, display 200ms allow-discrete;
+  opacity: 0;
+}
+dialog { transform: scale(0.96); }
+dialog[open], dialog[open]::backdrop { opacity: 1; }
+dialog[open] { transform: none; }
+@starting-style {
+  dialog[open], dialog[open]::backdrop { opacity: 0; }
+  dialog[open] { transform: scale(0.96); }
+}
+dialog:not([open]), dialog:not([open])::backdrop { transition-duration: 150ms; }
+
+/* "More" disclosure for detail nobody needs at a glance */
+details.more summary {
+  display: inline-flex; align-items: center; gap: var(--s-2); min-height: 44px; cursor: pointer;
+  font-weight: 500; list-style: none; text-decoration: underline; text-underline-offset: 3px;
+}
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary::before { content: '+'; font-family: var(--font-display); width: 1ch; }
+details.more[open] summary::before { content: '\2212'; }
+details.more ul { margin: 0 0 var(--s-3); padding-left: 1.1em; display: grid; gap: var(--s-2); }
 
 /* ---------- page grid ---------- */
 .page-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--s-4); margin-bottom: var(--s-6); }
 .page-head p { margin-top: var(--s-2); max-width: 60ch; }
 .grid { display: grid; gap: var(--gutter); }
+/* Secondary cards: two across from tablet up, one on a phone. Cards keep their own height. */
+.grid-cards { align-items: start; }
+@media (min-width: 768px) { .grid-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 768px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1200px) {
   .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -203,13 +233,20 @@ dialog::backdrop { background: rgb(12 12 12 / .5); }
 @media (hover: hover) { .ticket:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); } }
 .ticket .top { display: flex; justify-content: space-between; align-items: start; gap: var(--s-2); }
 .ticket .code { font: 600 var(--t-14)/1 var(--font-display); letter-spacing: .02em; }
-.ticket .produce { font: 600 var(--t-24)/1.05 var(--font-display); overflow-wrap: anywhere; }
+.ticket .produce { font: 600 var(--t-24)/1.05 var(--font-display); overflow-wrap: break-word; }
 .ticket .days { font: 600 var(--t-48)/0.9 var(--font-display); font-variant-numeric: tabular-nums; }
 .ticket .days small { font: 500 var(--t-14)/1.2 var(--font-ui); display: block; margin-top: var(--s-1); }
 .ticket .meta { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); font-size: var(--t-14); }
 .ticket .route { display: flex; align-items: center; gap: var(--s-2); font-size: var(--t-14); }
 .ticket .perf { border-top: 2px dashed var(--ink); margin: 0 calc(var(--pad) * -1); }
 
+.page { animation: page-in 160ms var(--ease) backwards; }
+@keyframes page-in { from { opacity: 0; } }
+.hero-enter { animation: hero-in 220ms var(--ease) backwards; }
+@keyframes hero-in { from { opacity: 0; transform: scale(0.97); } }
+/* One reveal per page open, 300ms: shows how the used shelf life splits by stage. */
+.meter-enter { animation: wipe 300ms var(--ease) 80ms backwards; }
+@keyframes wipe { from { clip-path: inset(0 100% 0 0 round 999px); } to { clip-path: inset(0 0 0 0 round 999px); } }
 .lot-enter { animation: lot-in 200ms var(--ease) both; }
 @keyframes lot-in { from { opacity: 0; transform: translateY(8px); } }
 
@@ -251,8 +288,14 @@ dialog::backdrop { background: rgb(12 12 12 / .5); }
 
 /* ---------- feed / table ---------- */
 .feed { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
-.feed li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; overflow-wrap: anywhere; gap: var(--s-3); align-items: center; padding: var(--s-3); border: var(--line); border-radius: var(--r-sm); background: var(--card); }
+.feed li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; overflow-wrap: break-word; gap: var(--s-3); align-items: center; padding: var(--s-3); border: var(--line); border-radius: var(--r-sm); background: var(--card); }
 .feed .badge { width: 36px; height: 36px; border: var(--line); border-radius: var(--r-sm); display: grid; place-items: center; background: var(--watch); }
+.sensor-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.sensor-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-2);
+  padding: var(--s-2) var(--s-3); border: var(--line); border-radius: var(--r-sm); background: var(--card); min-width: 0;
+}
+@media (min-width: 768px) and (max-width: 1199px) { .sensor-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .table-wrap { overflow-x: auto; border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow); background: var(--card); }
 table { width: 100%; border-collapse: collapse; font-size: var(--t-14); }
 th, td { text-align: left; padding: var(--s-3) var(--s-4); border-bottom: 2px solid var(--ink); white-space: nowrap; }
@@ -269,11 +312,20 @@ td a { text-decoration: none; font-weight: 500; }
 .chart .grid-line { stroke: var(--ink); stroke-opacity: .12; }
 .chart .band { fill: var(--fresh); fill-opacity: .18; }
 .chart .series { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round; }
-.chart .series.air { stroke: var(--cobalt); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart .series.air { stroke: var(--cobalt); stroke-width: 1.5; stroke-dasharray: 4 3; animation: page-in 300ms var(--ease) 400ms backwards; }
+/* Drawn once when the chart mounts (600ms, longer than UI motion on purpose): reading left to right is reading time. */
+.chart .series.draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 600ms var(--ease) 100ms forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
 .chart .axis { font-size: 12px; fill: var(--ink-soft); font-family: var(--font-ui); }
 .chart .ev { fill: var(--watch); stroke: var(--ink); stroke-width: 2; }
 .chart .gap { fill: var(--blush); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  /* Fewer, gentler: fades stay, anything that moves or draws goes. */
+  .hero-enter, .meter-enter, .lot-enter, .dotlive.pulse, .skeleton, .fade-swap { animation: none; }
+  .chart .series.draw { animation: none; stroke-dashoffset: 0; }
+  .btn, .ticket { transition: none; }
+  .btn:active, .ticket:active, .btn:hover, .ticket:hover { transform: none !important; }
+  .toast, .toast.leaving, dialog, dialog[open] { transform: none; }
+  @starting-style { .toast, dialog[open] { transform: none; } }
 }

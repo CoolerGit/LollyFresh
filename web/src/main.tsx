@@ -65,7 +65,7 @@ function App() {
         <Link to="/" className="brand" translate="no"><Logo />LollyFresh</Link>
         <RoleSwitch />
       </header>
-      <main id="main" tabIndex={-1} className={`main${trip ? ' no-tabbar' : ''}`}>{el}</main>
+      <main id="main" tabIndex={-1} className={`main${trip ? ' no-tabbar' : ''}`}><div key={path.split('?')[0]} className="page">{el}</div></main>
       {!trip && <nav className="tabbar" aria-label="Main">{navLinks}</nav>}
     </div>
   );

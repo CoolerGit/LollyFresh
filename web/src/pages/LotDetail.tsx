@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { Estimate, Segment, SegmentResult } from '../../../shared/types.ts';
-import { folvaLitHoursLeft, onionMassLossRate, studyFor, tomatoFirmnessRate } from '../../../shared/studies.ts';
+import { onionMassLossRate, studyFor, tomatoFirmnessRate } from '../../../shared/studies.ts';
 import { api, daysText, duration, f0, f1, Link, LEG_LABEL, navigate, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
 import { TempChart } from '../chart.tsx';
 import { ErrorCard, Field, Icon, Skeletons } from '../ui.tsx';
@@ -33,36 +33,26 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
       </div>
 
       <section className="grid grid-12" aria-label="Estimate">
-        <div className={`hero-figure span-5 state-${e.state}`}>
+        <div className={`hero-figure hero-enter span-5 state-${e.state}`}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <span className="chip plain">{STATE_LABEL[e.state]}</span>
             <span className="display">{lot.code}</span>
           </div>
           <span className="value">{e.state === 'unknown' ? '–' : f1(e.days_left_low)}</span>
           <p style={{ fontWeight: 500 }}>{e.state === 'unknown' ? 'No readings yet.' : `${daysText(e)} left at ${profile.ref_temp_c} °C.`}</p>
-          {e.dispatch_by_ts && <p className="small"><strong>Dispatch or use by {new Date(e.dispatch_by_ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}.</strong> Includes a conservative operational buffer.</p>}
+          {e.dispatch_by_ts && <p className="small"><strong>Dispatch or sell by {DAY.format(e.dispatch_by_ts)}.</strong> Keeps a working buffer of shelf life in hand. Not a food-safety date.</p>}
           {e.chill_min >= 1 && <p className="small"><strong>{f0(e.chill_min)} minutes below {profile.chill_below_c} °C.</strong> Check for chilling injury.</p>}
         </div>
         <div className="span-7 grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 'var(--s-3)' }}>
           <div className="card stat stack" style={{ gap: 'var(--s-2)' }}>
             <span className="small">Likely unsellable</span>
             <span className="big">{e.state === 'unknown' ? '–' : f0(e.spoiled_qty_high)}</span>
-            <span className="small soft">{e.state === 'unknown' ? lot.unit : `${f0(e.spoiled_qty_low)} to ${f0(e.spoiled_qty_high)} ${lot.unit}`}</span>
+            <span className="small soft">{e.state === 'unknown' || f0(e.spoiled_qty_low) === f0(e.spoiled_qty_high) ? lot.unit : `${f0(e.spoiled_qty_low)} to ${f0(e.spoiled_qty_high)} ${lot.unit}`}</span>
           </div>
           <div className="card stat stack" style={{ gap: 'var(--s-2)' }}>
             <span className="small">Shelf life used</span>
             <span className="big">{pct(Math.min(1, e.consumed_high))}</span>
             <span className="small soft">{pct(Math.min(1, e.consumed_low))} best case</span>
-          </div>
-          <div className="card stat stack" style={{ gap: 'var(--s-2)' }}>
-            <span className="small">Knocks and tilts</span>
-            <span className="big">{e.events}</span>
-            <span className="small soft">small capped quality reserve</span>
-          </div>
-          <div className="card stat stack" style={{ gap: 'var(--s-2)' }}>
-            <span className="small">Sensor quality reserve</span>
-            <span className="big">{pct(e.sensor_penalty)}</span>
-            <span className="small soft">provisional, capped at 25%</span>
           </div>
           <div className="card stack span-12" style={{ gridColumn: '1 / -1', gap: 'var(--s-2)' }}>
             <h3>Where the shelf life went</h3>
@@ -83,7 +73,9 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
           </div>
           {shown ? <TempChart readings={shown.readings} events={shownResult?.events ?? []} refTemp={profile.ref_temp_c} label={shown.leg ? LEG_LABEL[shown.leg] : 'Trip'} />
             : <p className="soft">No transport legs recorded yet.</p>}
-          {shownResult && <LegFacts r={shownResult} />}
+          {shownResult?.temp && (
+            <p className="small soft num">Near the produce: {f1(shownResult.temp.min)} to {f1(shownResult.temp.max)} °C, mean {f1(shownResult.temp.mean)} °C. Ideal is {profile.ref_temp_c} °C.</p>
+          )}
         </div>
         <aside className="card span-4 stack" aria-labelledby="journey-h">
           <h2 id="journey-h">Journey</h2>
@@ -97,27 +89,21 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
         </aside>
       </section>
 
-      <section className="grid grid-3">
+      <section className="grid grid-cards">
+        <Conditions e={e} />
         <Summary code={lot.code} stamp={`${lot.status}-${Math.round(e.days_left_low * 10)}`} />
         <ProfileCard p={profile} />
         <div className="card stack">
-          <h3>What this estimate assumes</h3>
-          <ul className="small" style={{ margin: 0, paddingLeft: '1.1em', display: 'grid', gap: 'var(--s-2)' }}>
-            {e.assumptions.map((a) => <li key={a}>{a}</li>)}
-            {e.unsupported.map((a) => <li key={a}>{a}</li>)}
-          </ul>
+          <h3>How this was worked out</h3>
           <p className="small num">Measured {duration(e.measured_min)}. No readings {duration(e.unknown_min)}. Assumed storage {duration(e.assumed_min)}.</p>
-          <Study v={v} />
-        </div>
-        <div className="card stack">
-          <h3>Sensor contribution</h3>
-          <dl className="small" style={{ margin: 0, display: 'grid', gap: 'var(--s-2)' }}>
-            <div className="row"><dt>Temperature gradient ≥ 3 °C</dt><dd className="num">{duration(e.gradient_min)}</dd></div>
-            <div className="row"><dt>Humidity reserve</dt><dd className="num">{pct(e.sensor_penalties.humidity)}</dd></div>
-            <div className="row"><dt>Light reserve</dt><dd className="num">{pct(e.sensor_penalties.light)}</dd></div>
-            <div className="row"><dt>Handling reserve</dt><dd className="num">{pct(e.sensor_penalties.handling)}</dd></div>
-          </dl>
-          <p className="small soft">Temperature and the Potato (Folva) light model have direct research anchors. Humidity and binary handling-switch effects are cautious calibration defaults, visibly separated here.</p>
+          <details className="more">
+            <summary>Assumptions and limits</summary>
+            <ul className="small">
+              {e.assumptions.map((a) => <li key={a}>{a}</li>)}
+              {e.unsupported.map((a) => <li key={a}>{a}</li>)}
+            </ul>
+            <Study v={v} />
+          </details>
         </div>
       </section>
     </div>
@@ -132,7 +118,7 @@ function Meter({ e, ageDays, shelfDays }: { e: Estimate; ageDays: number; shelfD
   const scale = Math.max(1, used);
   return (
     <>
-      <div className="meter" role="img" aria-label={`${pct(Math.min(1, used))} of shelf life used: ${parts.filter((p) => p.w > 0).map((p) => `${p.label} ${pct(p.w)}`).join(', ')}.`}>
+      <div className="meter meter-enter" role="img" aria-label={`${pct(Math.min(1, used))} of shelf life used: ${parts.filter((p) => p.w > 0).map((p) => `${p.label} ${pct(p.w)}`).join(', ')}.`}>
         {parts.filter((p) => p.w > 0.001).map((p) => <span key={p.key} className={p.cls} style={{ width: `${(p.w / scale) * 100}%` }} />)}
       </div>
       <div className="legend">
@@ -145,16 +131,32 @@ function Meter({ e, ageDays, shelfDays }: { e: Estimate; ageDays: number; shelfD
   );
 }
 
-function LegFacts({ r }: { r: SegmentResult }) {
-  const total = r.light_min.dark + r.light_min.dim + r.light_min.bright || 1;
-  const rhTotal = r.rh_min_by_band.low + r.rh_min_by_band.normal + r.rh_min_by_band.high || 1;
+const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+
+/** Everything the other sensors saw. Shown beside the estimate, never folded into the days. */
+function Conditions({ e }: { e: Estimate }) {
+  const total = (k: 'low' | 'high') => e.segments.reduce((a, s) => a + s.rh_min_by_band[k], 0);
+  const bright = e.segments.reduce((a, s) => a + s.light_min.bright, 0);
+  const dim = e.segments.reduce((a, s) => a + s.light_min.dim, 0);
+  const rows: [string, string][] = [
+    ['Crate air vs stem, 3 °C or more apart', duration(e.gradient_min)],
+    ['Humidity too dry', duration(total('low'))],
+    ['Humidity too wet', duration(total('high'))],
+    ['Light: bright / dim', `${duration(bright)} / ${duration(dim)}`],
+    ['Knocks and tilts', String(e.events)],
+  ];
+  if (e.greening_used !== null) {
+    const g = Math.min(1, e.greening_used);
+    rows.push(['Folva greening benchmark used', g > 0 && g < 0.1 ? `${(g * 100).toFixed(1)}%` : pct(g)]);
+  }
   return (
-    <dl className="grid grid-3 small" style={{ margin: 0, gap: 'var(--s-3)' }}>
-      <div><dt className="soft">Produce temperature</dt><dd style={{ margin: 0 }} className="num">{r.temp ? `${f1(r.temp.min)} to ${f1(r.temp.max)} °C, mean ${f1(r.temp.mean)}` : '–'}</dd></div>
-      <div><dt className="soft">Light</dt><dd style={{ margin: 0 }} className="num">{pct(r.light_min.dark / total)} dark, {pct(r.light_min.bright / total)} bright</dd></div>
-      <div><dt className="soft">Humidity</dt><dd style={{ margin: 0 }} className="num">{pct(r.rh_min_by_band.normal / rhTotal)} in range</dd></div>
-      <div><dt className="soft">Probe gradient</dt><dd style={{ margin: 0 }} className="num">{duration(r.gradient_min)} ≥ 3 °C</dd></div>
-    </dl>
+    <div className="card stack">
+      <h3>Other conditions</h3>
+      <dl className="small" style={{ margin: 0, display: 'grid', gap: 'var(--s-2)' }}>
+        {rows.map(([k, v]) => <div key={k} className="row" style={{ justifyContent: 'space-between' }}><dt>{k}</dt><dd className="num" style={{ margin: 0 }}>{v}</dd></div>)}
+      </dl>
+      <p className="small soft">For whoever receives the crate. Only temperature changes the days left.</p>
+    </div>
   );
 }
 
@@ -209,8 +211,9 @@ function Study({ v }: { v: LotView }) {
     text = r ? `Kathimba et al. (2022) pooled firmness data put ${duration(mins)} at a mean ${f1(mean!)} °C at about ${(r.rate * mins).toFixed(3)} percentage points of firmness lost${r.interpolated ? ' (interpolated)' : ''}.`
       : 'Outside the 4 to 25 °C range of the tomato firmness study, so no firmness figure.';
   } else if (key === 'potato') {
-    const bright = transit.reduce((a, s) => a + s.light_min.bright + s.light_min.dim, 0);
-    text = `Folva potatoes in the Larsen and Molteberg (2022) study went unacceptably green after 32 lit hours at 20 °C. This crate logged ${duration(bright)} of light, which at study conditions would leave ${f1(folvaLitHoursLeft(20, bright))} lit hours. The sensor is not calibrated to the study's lighting.`;
+    const bright = transit.reduce((a, s) => a + s.light_min.bright, 0);
+    const used = Math.min(1, v.estimate.greening_used ?? 0);
+    text = `Folva potatoes in the Larsen and Molteberg (2022) study went unacceptably green after 32 lit hours at 20 °C and 144 at 6 °C. This crate logged ${duration(bright)} of bright light, about ${(used * 100).toFixed(1)}% of that benchmark at the temperatures it saw. The photoresistor is not calibrated to the study's lighting.`;
   } else {
     const r = onionMassLossRate(v.lot.initial_age_days);
     text = r !== null ? `Red Creole storage data give about ${(r * mins).toFixed(4)} percentage points of mass lost over ${duration(mins)}, under the study's 2 °C and 75% humidity, not this crate's.` : 'Beyond day 150 of the onion study, so no mass-loss figure.';

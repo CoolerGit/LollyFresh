@@ -80,8 +80,8 @@ export function NewLot() {
       </div>
       <div className="grid grid-12">
         <form className="card stack span-7" onSubmit={submit} noValidate>
-          <Field id="nl-produce" label="Produce" error={errors.produce} help="This version supports the three research-backed demo crops only.">
-            {input('produce', { list: 'produce-list', autoComplete: 'off', placeholder: 'Tomato (firm-ripe)', 'aria-describedby': 'nl-produce-help' })}
+          <Field id="nl-produce" label="Produce" error={errors.produce} help="Pick from the list or type anything. Tomato, Folva potato and Red Creole onion use study-backed profiles; other produce gets an AI profile.">
+            {input('produce', { list: 'produce-list', autoComplete: 'off', placeholder: 'Tomatoes', 'aria-describedby': 'nl-produce-help' })}
           </Field>
           <datalist id="produce-list">{profiles?.map((p) => <option key={p.id} value={p.name} />)}</datalist>
           <div className="split2">
@@ -117,14 +117,14 @@ export function NewLot() {
             </>
           ) : preview === null ? (
             <div className="card quiet stack">
-              <h2>Choose a supported crop</h2>
-              <p>Use Tomato (firm-ripe), Potato (Folva), or Onion (Red Creole, dry). The app intentionally does not invent a profile for other produce.</p>
+              <h2>New produce</h2>
+              <p>No profile for “{f.produce.trim()}” yet. Creating the lot asks the AI provider for one, or falls back to cautious generic values you can edit later.</p>
             </div>
           ) : (
             <div className="card quiet stack">
               <h2>How the estimate works</h2>
-              <p>Every reading from the stick spends shelf life faster when it is warm and slower when it is cold, using this produce's storage profile.</p>
-              <p className="small soft">The two temperature probes set a crate-temperature range. Humidity, light and handling are shown separately as conservative, calibration-needed quality reserve.</p>
+              <p>Warm minutes use up shelf life faster, cold minutes slower, based on this produce's storage profile.</p>
+              <p className="small soft">Knocks, humidity and light are logged for the next stage. Only temperature changes the days left.</p>
             </div>
           )}
         </aside>

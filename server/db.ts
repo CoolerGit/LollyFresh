@@ -41,16 +41,21 @@ export function openDb(file: string) {
       device_id TEXT NOT NULL, ts INTEGER NOT NULL,
       stem_c REAL, air_c REAL, rh_pct REAL, photo_adc REAL,
       shock_edge INTEGER NOT NULL DEFAULT 0, tap_edge INTEGER NOT NULL DEFAULT 0, tilt_state INTEGER NOT NULL DEFAULT 0,
+      stem_alarm INTEGER NOT NULL DEFAULT 0,
       source TEXT NOT NULL DEFAULT 'live' CHECK (source IN ('live','sim')),
       UNIQUE (segment_id, ts)
     );
   `);
+  db.exec('CREATE INDEX IF NOT EXISTS readings_device_ts ON readings(device_id, ts)');
+  // Databases created before stem_alarm existed get the column added in place.
+  const cols = db.prepare('PRAGMA table_info(readings)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'stem_alarm')) db.exec('ALTER TABLE readings ADD COLUMN stem_alarm INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 
 export type Db = DatabaseSync;
 
-export const rowToProfile = (r: any): Profile => ({
+const rowToProfile = (r: any): Profile => ({
   id: r.id, name: r.name, ref_temp_c: r.ref_temp_c, shelf_days: r.shelf_days, q10: r.q10,
   chill_below_c: r.chill_below_c, rh_min: r.rh_min, rh_max: r.rh_max,
   light_sensitive: !!r.light_sensitive, ethylene_sensitive: !!r.ethylene_sensitive,
@@ -81,7 +86,7 @@ export const listProfiles = (db: Db) => db.prepare('SELECT * FROM profiles ORDER
 export const getLotByCode = (db: Db, code: string) => (db.prepare('SELECT * FROM lots WHERE code = ?').get(code) as Lot | undefined) ?? null;
 export const getLot = (db: Db, id: number) => (db.prepare('SELECT * FROM lots WHERE id = ?').get(id) as Lot | undefined) ?? null;
 
-const readingCols = 'ts, stem_c, air_c, rh_pct, photo_adc, shock_edge, tap_edge, tilt_state, source';
+const readingCols = 'ts, stem_c, air_c, rh_pct, photo_adc, shock_edge, tap_edge, tilt_state, stem_alarm, source';
 
 /** Segments of this lot plus every ancestor's segments up to the moment it was split off. */
 export function lotHistory(db: Db, lot: Lot): Segment[] {
@@ -110,13 +115,17 @@ export const openSegment = (db: Db, lotId: number) =>
   (db.prepare('SELECT * FROM segments WHERE lot_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1').get(lotId) as any) ?? null;
 
 export function insertReadings(db: Db, segmentId: number, deviceId: string, rs: Reading[]) {
-  const stmt = db.prepare(`INSERT OR IGNORE INTO readings (segment_id, device_id, ${readingCols}) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  const stmt = db.prepare(`INSERT OR IGNORE INTO readings (segment_id, device_id, ${readingCols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  // Readings timed from age_ms can come back a few hundred ms off when a batch is resent after a lost reply.
+  // Sensors sample every 2 s (simulator) or 10 s, so anything within 1 s of an existing reading is that reading.
+  const near = db.prepare('SELECT 1 FROM readings WHERE segment_id = ? AND ts BETWEEN ? AND ? LIMIT 1');
   let n = 0;
   db.exec('BEGIN');
   try {
     for (const r of rs) {
+      if (r.approx_ts && near.get(segmentId, r.ts - 999, r.ts + 999)) continue;
       n += Number(stmt.run(segmentId, deviceId, r.ts, r.stem_c, r.air_c, r.rh_pct, r.photo_adc,
-        r.shock_edge, r.tap_edge, r.tilt_state, r.source ?? 'live').changes);
+        r.shock_edge, r.tap_edge, r.tilt_state ?? 0, r.stem_alarm ?? 0, r.source ?? 'live').changes);
     }
     db.exec('COMMIT');
   } catch (e) {

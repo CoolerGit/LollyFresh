@@ -59,7 +59,7 @@ function Chart({ readings, events, refTemp, gapMs = 30_000, label, W, H }: { rea
         ))}
         {xTicks.map((t, i) => <text key={t} className="axis" x={x(t)} y={H - 8} textAnchor={i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}>{clock(t).slice(0, 5)}</text>)}
         <path className="series air" d={path('air_c')} />
-        <path className="series" d={path('stem_c')} />
+        <path className="series draw" pathLength={1} d={path('stem_c')} />
         {events.filter((e) => e.ts >= t0 && e.ts <= t1).map((e) => {
           const cx = x(e.ts);
           return <path key={`${e.ts}${e.kind}`} className="ev" d={`M${cx},${T - 14} l6,6 l-6,6 l-6,-6z`}><title>{e.kind === 'tilt' ? `Tipped ${e.duration_s} s` : 'Knock'} at {clock(e.ts)}</title></path>;

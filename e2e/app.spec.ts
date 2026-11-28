@@ -8,7 +8,7 @@ const setRole = async (page: Page, role: 'Driver' | 'Factory' | 'Retailer') => {
 test('overview puts the at-risk lot first and names it in the hero', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'At risk now' })).toBeVisible();
-  await expect(page.locator('.ticket').first()).toContainText('Strawberries');
+  await expect(page.locator('.ticket').first()).toContainText('Tomato');
   await expect(page.locator('.ticket').first()).toContainText('At risk');
 });
 
@@ -34,6 +34,9 @@ test('driver creates a lot, records with the simulator, logs a knock, ends the t
   await page.getByRole('button', { name: 'Knock' }).click();
   await expect(page.getByText(/^(?:[4-9]|\d{2,}) readings this session/)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(/All uploaded/)).toBeVisible({ timeout: 10_000 });
+  const check = page.getByRole('region', { name: 'Sensor check' });
+  await expect(check.locator('li', { hasText: 'Produce temperature' })).toContainText('Reporting', { timeout: 10_000 });
+  await expect(check).toContainText('LED Amber: event flagged'); // the knock above, within 30 s
   await expect(page.locator('.hero-figure .value')).not.toHaveText('–', { timeout: 15_000 });
 
   await page.locator('.endbar').getByRole('button', { name: 'End trip' }).click();
@@ -44,7 +47,7 @@ test('driver creates a lot, records with the simulator, logs a knock, ends the t
 });
 
 test('factory splits and dispatches; retailer receives and sees a sell-by', async ({ page }) => {
-  await page.goto('/lots/LF-1907'); // seeded tomatoes, already in storage
+  await page.goto('/lots/LF-1907'); // seeded onions, already in storage
   await setRole(page, 'Factory');
   await page.getByRole('button', { name: 'Split lot' }).click();
   const dlg = page.getByRole('dialog');
@@ -83,17 +86,17 @@ test('lots filter and search narrow the list and stay in the URL', async ({ page
   const rows = page.locator('tbody tr');
   const before = await rows.count();
   expect(before).toBeGreaterThanOrEqual(2);
-  await page.getByLabel('Search by code or produce').fill('mango');
+  await page.getByLabel('Search by code or produce').fill('LF-5120');
   await expect(rows).toHaveCount(1);
 });
 
 test('editing a produce profile saves it', async ({ page }) => {
   await page.goto('/profiles');
-  await page.locator('article', { hasText: 'Spinach' }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('article', { hasText: 'Potato (Folva)' }).getByRole('button', { name: 'Edit' }).click();
   await page.locator('#pe-shelf').fill('11');
   await page.getByRole('button', { name: 'Save profile' }).click();
-  await expect(page.getByText(/Spinach saved\./)).toBeVisible();
-  await expect(page.locator('article', { hasText: 'Spinach' })).toContainText('11.0');
+  await expect(page.getByText(/Potato \(Folva\) saved\./)).toBeVisible();
+  await expect(page.locator('article', { hasText: 'Potato (Folva)' })).toContainText('11.0');
 });
 
 for (const w of WIDTHS) {

@@ -66,7 +66,7 @@ export function Lots() {
             <table>
               <thead>
                 <tr><th scope="col">Lot</th><th scope="col">Produce</th><th scope="col">State</th><th scope="col">Days left</th>
-                  <th scope="col">Likely unsellable</th><th scope="col">Stage</th><th scope="col">Route</th><th scope="col">Knocks</th></tr>
+                  <th scope="col">Likely unsellable</th><th scope="col">Stage</th><th scope="col">Route</th></tr>
               </thead>
               <tbody>
                 {rows.map((v) => (
@@ -78,7 +78,6 @@ export function Lots() {
                     <td className="num">{v.estimate.state === 'unknown' ? '–' : `${f0(v.estimate.spoiled_qty_low)} to ${f0(v.estimate.spoiled_qty_high)} ${v.lot.unit}`}</td>
                     <td>{STATUS_LABEL[v.lot.status]}</td>
                     <td>{v.lot.origin} → {v.lot.destination}</td>
-                    <td className="num">{v.estimate.events}</td>
                   </tr>
                 ))}
               </tbody>
