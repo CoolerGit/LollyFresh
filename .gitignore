@@ -11,3 +11,7 @@ playwright-report/
 *.pdf
 Context*.txt
 server.log
+
+# firmware secrets
+firmware/**/secrets.h
+server.err
