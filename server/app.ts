@@ -1,0 +1,313 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { estimate } from '../shared/engine.ts';
+import { REFERENCE_PROFILES, sameProduce } from '../shared/profiles.ts';
+import type { Leg, Lot, Profile, Reading, Segment } from '../shared/types.ts';
+import {
+  type Db, getLot, getLotByCode, getProfile, insertProfile, insertReadings, listProfiles, lotHistory, openSegment, updateProfile,
+} from './db.ts';
+import { aiProfile, aiSummary, llmConfigured, validateProfile } from './llm.ts';
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+const bad = (msg: string) => new HttpError(400, msg);
+
+// ---------- input validation (trust boundary) ----------
+const str = (v: unknown, field: string, max = 80, required = true): string => {
+  if (v == null || v === '') { if (required) throw bad(`${field} is required.`); return ''; }
+  if (typeof v !== 'string') throw bad(`${field} must be text.`);
+  const s = v.trim();
+  if (required && !s) throw bad(`${field} is required.`);
+  if (s.length > max) throw bad(`${field} must be ${max} characters or fewer.`);
+  return s;
+};
+const numIn = (v: unknown, field: string, lo: number, hi: number, required = true): number | null => {
+  if (v == null || v === '') { if (required) throw bad(`${field} is required.`); return null; }
+  const n = typeof v === 'string' ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < lo || n > hi) throw bad(`${field} must be a number from ${lo} to ${hi}.`);
+  return n;
+};
+const optReading = (v: unknown, lo: number, hi: number) => {
+  if (v == null) return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= lo && n <= hi ? n : null; // out-of-range sensor values become unknown
+};
+const bit = (v: unknown) => (v === 1 || v === true || v === '1' ? 1 : 0);
+
+/** `fallbackTs` is used when the device sent no usable clock; callers keep it distinct per reading. */
+export function parseReading(raw: any, now: number, fallbackTs = now): Reading {
+  const ts = Number(raw?.ts);
+  return {
+    ts: Number.isFinite(ts) && ts > now - 7 * 864e5 && ts < now + 5 * 60e3 ? Math.round(ts) : fallbackTs,
+    stem_c: optReading(raw?.stem_c, -30, 70), air_c: optReading(raw?.air_c, -30, 70),
+    rh_pct: optReading(raw?.rh_pct, 0, 100), photo_adc: optReading(raw?.photo_adc, 0, 4095),
+    shock_edge: bit(raw?.shock_edge), tap_edge: bit(raw?.tap_edge), tilt_state: bit(raw?.tilt_state),
+    source: raw?.source === 'sim' ? 'sim' : 'live',
+  };
+}
+
+// ---------- domain ----------
+export function resolveProfile(db: Db, name: string): Profile | null {
+  return listProfiles(db).find((p) => sameProduce(p.name, name)) ?? null;
+}
+
+export async function findOrCreateProfile(db: Db, name: string): Promise<Profile> {
+  const found = resolveProfile(db, name);
+  if (found) return found;
+  throw bad('FreshTrace currently supports Tomato (firm-ripe), Potato (Folva), and Onion (Red Creole, dry) only.');
+}
+
+function newCode(db: Db): string {
+  for (;;) {
+    const code = `LF-${Math.floor(1000 + Math.random() * 9000)}`;
+    if (!getLotByCode(db, code)) return code;
+  }
+}
+
+const deviceBusy = (db: Db, deviceId: string) =>
+  db.prepare(`SELECT l.code FROM segments s JOIN lots l ON l.id = s.lot_id WHERE s.device_id = ? AND s.ended_at IS NULL AND s.kind = 'transit'`).get(deviceId) as { code: string } | undefined;
+
+function startTransit(db: Db, lotId: number, leg: Leg, deviceId: string, driver: string, at: number) {
+  const busy = deviceBusy(db, deviceId);
+  if (busy) throw new HttpError(409, `Crate sensor ${deviceId} is already recording lot ${busy.code}. End that trip first.`);
+  db.prepare(`INSERT INTO segments (lot_id, kind, leg, device_id, driver_name, started_at) VALUES (?, 'transit', ?, ?, ?, ?)`)
+    .run(lotId, leg, deviceId, driver, at);
+}
+
+const endOpen = (db: Db, lotId: number, at: number) =>
+  db.prepare('UPDATE segments SET ended_at = ? WHERE lot_id = ? AND ended_at IS NULL').run(at, lotId);
+const setStatus = (db: Db, lotId: number, status: Lot['status']) => db.prepare('UPDATE lots SET status = ? WHERE id = ?').run(status, lotId);
+
+function downsample<T>(xs: T[], max: number): T[] {
+  if (xs.length <= max) return xs;
+  const step = xs.length / max;
+  return Array.from({ length: max }, (_, i) => xs[Math.floor(i * step)]);
+}
+
+function lotView(db: Db, lot: Lot, now: number, withSeries: boolean) {
+  const profile = getProfile(db, lot.profile_id)!;
+  const segments = lotHistory(db, lot);
+  const est = estimate(profile, segments, lot.initial_age_days, lot.quantity, now);
+  const open = segments.find((s) => s.ended_at === null && s.kind === 'transit' && s.lot_id === lot.id);
+  const lastReading = open?.readings.at(-1) ?? null;
+  const recentEvents = est.segments.flatMap((s) => s.events).slice(-5);
+  const base = { lot, profile, estimate: est, open_segment: open ? { ...open, readings: undefined } : null, last_reading: lastReading, recent_events: recentEvents };
+  if (!withSeries) return { ...base, estimate: { ...est, segments: undefined } };
+  const parent = lot.parent_lot_id ? getLot(db, lot.parent_lot_id) : null;
+  const children = db.prepare('SELECT code, quantity, unit, destination, status FROM lots WHERE parent_lot_id = ?').all(lot.id);
+  const segs = segments.map((s: Segment) => ({ ...s, readings: downsample(s.readings, 400) }));
+  return { ...base, segments: segs, parent: parent ? { code: parent.code } : null, children, recent_readings: open?.readings.slice(-20) ?? [] };
+}
+
+const summaryCache = new Map<string, { text: string; ai: boolean }>();
+
+// ---------- HTTP ----------
+async function body(req: IncomingMessage): Promise<any> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 1_000_000) throw new HttpError(413, 'Request body is over 1 MB.');
+    chunks.push(c as Buffer);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw bad('Body must be valid JSON.'); }
+}
+
+export function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+type Handler = (ctx: { db: Db; req: IncomingMessage; params: string[]; body: any; now: number }) => unknown | Promise<unknown>;
+const routes: [string, RegExp, Handler][] = [];
+const route = (method: string, pattern: string, h: Handler) =>
+  routes.push([method, new RegExp(`^${pattern.replace(/:\w+/g, '([^/]+)')}$`), h]);
+
+route('GET', '/api/health', () => ({ ok: true, llm: llmConfigured() }));
+
+route('GET', '/api/profiles', ({ db }) => listProfiles(db));
+
+route('POST', '/api/profiles/resolve', async ({ db, body }) => {
+  const name = str(body.name, 'Produce');
+  const existing = resolveProfile(db, name);
+  if (existing) return existing;
+  if (body.create !== true) return null; // preview only: do not call the LLM on every keystroke
+  return findOrCreateProfile(db, name);
+});
+
+route('PUT', '/api/profiles/:id', ({ db, params, body }) => {
+  const id = Number(params[0]);
+  const current = getProfile(db, id);
+  if (!current) throw new HttpError(404, 'Profile not found.');
+  const v = validateProfile(str(body.name, 'Name'), body);
+  if (!v) throw bad('Reference temperature, shelf life and Q10 are required numbers.');
+  const next = { ...v, source: current.source, confidence: v.confidence, note: str(body.note, 'Note', 240, false) };
+  updateProfile(db, id, next);
+  return getProfile(db, id);
+});
+
+route('POST', '/api/profiles/:id/refresh', async ({ db, params }) => {
+  const current = getProfile(db, Number(params[0]));
+  if (!current) throw new HttpError(404, 'Profile not found.');
+  const ai = await aiProfile(current.name);
+  if (!ai) throw new HttpError(503, 'The AI provider is not connected. Set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL, then try again.');
+  updateProfile(db, current.id!, { ...ai, name: current.name });
+  return getProfile(db, current.id!);
+});
+
+route('GET', '/api/lots', ({ db, now }) => {
+  const lots = db.prepare('SELECT * FROM lots ORDER BY created_at DESC').all() as unknown as Lot[];
+  return lots.map((l) => lotView(db, l, now, false));
+});
+
+route('POST', '/api/lots', async ({ db, body, now }) => {
+  const produce = str(body.produce, 'Produce');
+  const quantity = numIn(body.quantity, 'Quantity', 0.01, 1_000_000)!;
+  const unit = ['kg', 'crates', 'units'].includes(body.unit) ? body.unit : 'kg';
+  const origin = str(body.origin, 'Origin');
+  const destination = str(body.destination, 'Destination');
+  const driver = str(body.driver, 'Driver', 60);
+  const device = str(body.device_id, 'Crate sensor ID', 40);
+  const age = numIn(body.initial_age_days, 'Days since harvest', 0, 365, false) ?? 0;
+  const busy = deviceBusy(db, device);
+  if (busy) throw new HttpError(409, `Crate sensor ${device} is already recording lot ${busy.code}. End that trip first.`);
+  const profile = await findOrCreateProfile(db, produce);
+  const code = newCode(db);
+  const res = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, initial_age_days, status, created_at)
+    VALUES (?,?,?,?,?,?,?,?, 'in_transit', ?)`).run(code, profile.id!, produce, quantity, unit, origin, destination, age, now);
+  startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now);
+  return lotView(db, getLotByCode(db, code)!, now, true);
+});
+
+const lotOr404 = (db: Db, code: string) => {
+  const lot = getLotByCode(db, decodeURIComponent(code).toUpperCase());
+  if (!lot) throw new HttpError(404, `No lot with code ${decodeURIComponent(code)}. Check the code on the crate label.`);
+  return lot;
+};
+
+route('GET', '/api/lots/:code', ({ db, params, now }) => lotView(db, lotOr404(db, params[0]), now, true));
+
+route('POST', '/api/lots/:code/end-trip', ({ db, params, now }) => {
+  const lot = lotOr404(db, params[0]);
+  const seg = openSegment(db, lot.id);
+  if (!seg || seg.kind !== 'transit') throw new HttpError(409, `${lot.code} is not on a trip.`);
+  endOpen(db, lot.id, now);
+  setStatus(db, lot.id, seg.leg === 'factory_retail' ? 'at_retail' : 'arrived');
+  return lotView(db, getLot(db, lot.id)!, now, true);
+});
+
+route('POST', '/api/lots/:code/store', ({ db, params, body, now }) => {
+  const lot = lotOr404(db, params[0]);
+  if (lot.status !== 'arrived') throw new HttpError(409, `${lot.code} must arrive at the factory before it can be stored.`);
+  const t = numIn(body.assumed_temp_c, 'Storage temperature', -5, 40)!;
+  db.prepare(`INSERT INTO segments (lot_id, kind, assumed_temp_c, started_at) VALUES (?, 'storage', ?, ?)`).run(lot.id, t, now);
+  setStatus(db, lot.id, 'in_storage');
+  return lotView(db, getLot(db, lot.id)!, now, true);
+});
+
+route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
+  const lot = lotOr404(db, params[0]);
+  if (!['arrived', 'in_storage'].includes(lot.status)) throw new HttpError(409, `${lot.code} can only be split at the factory.`);
+  const parts = Array.isArray(body.parts) ? body.parts : [];
+  if (parts.length < 2 || parts.length > 10) throw bad('Split into 2 to 10 parts.');
+  const parsed = parts.map((p: any, i: number) => ({
+    quantity: numIn(p.quantity, `Part ${i + 1} quantity`, 0.01, lot.quantity)!,
+    destination: str(p.destination, `Part ${i + 1} destination`),
+  }));
+  const total = parsed.reduce((a: number, p: any) => a + p.quantity, 0);
+  if (Math.abs(total - lot.quantity) > 1e-6)
+    throw bad(`Parts add up to ${total} ${lot.unit} but the lot has ${lot.quantity}. Make them add up exactly; put any remainder in its own part.`);
+  const open = openSegment(db, lot.id);
+  db.exec('BEGIN');
+  try {
+    endOpen(db, lot.id, now);
+    setStatus(db, lot.id, 'split');
+    const codes = parsed.map((p: any) => {
+      const code = newCode(db);
+      const r = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, parent_lot_id, initial_age_days, status, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(code, lot.profile_id, lot.produce_name, p.quantity, lot.unit, lot.destination, p.destination, lot.id,
+        lot.initial_age_days, open?.kind === 'storage' ? 'in_storage' : 'arrived', now);
+      if (open?.kind === 'storage')
+        db.prepare(`INSERT INTO segments (lot_id, kind, assumed_temp_c, started_at) VALUES (?, 'storage', ?, ?)`).run(Number(r.lastInsertRowid), open.assumed_temp_c, now);
+      return code;
+    });
+    db.exec('COMMIT');
+    return { codes };
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+});
+
+route('POST', '/api/lots/:code/leg2', ({ db, params, body, now }) => {
+  const lot = lotOr404(db, params[0]);
+  if (!['arrived', 'in_storage'].includes(lot.status)) throw new HttpError(409, `${lot.code} must be at the factory to start the retail leg.`);
+  const device = str(body.device_id, 'Crate sensor ID', 40);
+  const driver = str(body.driver, 'Driver', 60);
+  const dest = str(body.destination, 'Destination', 80, false);
+  db.exec('BEGIN');
+  try {
+    endOpen(db, lot.id, now);
+    startTransit(db, lot.id, 'factory_retail', device, driver, now);
+    if (dest) db.prepare('UPDATE lots SET destination = ? WHERE id = ?').run(dest, lot.id);
+    setStatus(db, lot.id, 'in_transit');
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return lotView(db, getLot(db, lot.id)!, now, true);
+});
+
+route('GET', '/api/lots/:code/summary', async ({ db, params, now }) => {
+  const lot = lotOr404(db, params[0]);
+  const profile = getProfile(db, lot.profile_id)!;
+  const segments = lotHistory(db, lot);
+  const est = estimate(profile, segments, lot.initial_age_days, lot.quantity, now);
+  const n = segments.reduce((a, s) => a + s.readings.length, 0);
+  const key = `${lot.id}:${lot.status}:${n}:${Math.round(est.days_left_low * 10)}`;
+  if (summaryCache.size > 500) summaryCache.clear();
+  if (!summaryCache.has(key)) summaryCache.set(key, await aiSummary(lot, profile, est));
+  return summaryCache.get(key);
+});
+
+// Readings from the phone relay (Web Bluetooth) or straight from the ESP32 over wifi.
+route('POST', '/api/readings', ({ db, body, now }) => {
+  const device = str(body.device_id, 'device_id', 40);
+  const raw = Array.isArray(body.readings) ? body.readings : [body];
+  if (raw.length > 500) throw bad('Send at most 500 readings per request.');
+  // Readings without a usable clock get server time, spaced 1 ms apart so a batch never collapses.
+  const readings = raw.map((r: any, i: number) => parseReading(r, now, now - (raw.length - 1 - i)));
+  // Each reading goes to the trip whose time window contains it, so a queue uploaded late
+  // (after the trip ended, or during this sensor's next trip) still lands in the right place.
+  const segs = db.prepare(`SELECT id, started_at, ended_at FROM segments WHERE device_id = ? AND kind = 'transit' ORDER BY started_at DESC`).all(device) as { id: number; started_at: number; ended_at: number | null }[];
+  const bySeg = new Map<number, Reading[]>();
+  let outside = 0;
+  const outsideTs: number[] = [];
+  for (const r of readings) {
+    const s = segs.find((x) => r.ts >= x.started_at && (x.ended_at === null || r.ts <= x.ended_at));
+    if (!s) { outside++; outsideTs.push(r.ts); continue; }
+    bySeg.set(s.id, [...(bySeg.get(s.id) ?? []), r]);
+  }
+  let accepted = 0;
+  for (const [id, rs] of bySeg) accepted += insertReadings(db, id, device, rs);
+  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside, outside_ts: outsideTs };
+});
+
+export async function handleApi(db: Db, req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url ?? '/', 'http://x');
+  try {
+    for (const [method, re, h] of routes) {
+      const m = url.pathname.match(re);
+      if (!m || method !== req.method) continue;
+      const b = method === 'GET' ? {} : await body(req);
+      return send(res, 200, await h({ db, req, params: m.slice(1), body: b ?? {}, now: Date.now() }));
+    }
+    send(res, 404, { error: 'Not found.' });
+  } catch (e) {
+    const status = e instanceof HttpError ? e.status : 500;
+    if (status === 500) console.error(e);
+    send(res, status, { error: status === 500 ? 'Something went wrong on the server. Try again.' : (e as Error).message });
+  }
+}
+
+export function seedProfiles(db: Db) {
+  const have = new Set(listProfiles(db).map((p) => p.name.toLowerCase()));
+  for (const p of REFERENCE_PROFILES) if (!have.has(p.name.toLowerCase())) insertProfile(db, p);
+}

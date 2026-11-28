@@ -1,0 +1,13 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-*
+.env
+.env.*
+test-results/
+playwright-report/
+# teammate reference material never enters the repo
+*.pdf
+Context*.txt
+server.log

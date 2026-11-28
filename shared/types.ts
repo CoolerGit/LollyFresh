@@ -1,0 +1,119 @@
+export type ProfileSource = 'reference' | 'ai' | 'generic';
+export type Confidence = 'high' | 'medium' | 'low';
+
+export interface Profile {
+  id?: number;
+  name: string;
+  ref_temp_c: number;
+  shelf_days: number;
+  q10: number;
+  chill_below_c: number | null;
+  rh_min: number | null;
+  rh_max: number | null;
+  light_sensitive: boolean;
+  ethylene_sensitive: boolean;
+  source: ProfileSource;
+  confidence: Confidence;
+  note: string;
+}
+
+export interface Reading {
+  ts: number; // epoch ms
+  stem_c: number | null; // HW-503 thermistor, near the produce
+  air_c: number | null; // DHT11, crate air
+  rh_pct: number | null; // DHT11
+  photo_adc: number | null; // HW-486, raw 12-bit
+  shock_edge: number; // 0/1 within the sample window
+  tap_edge: number;
+  tilt_state: number; // 1 = tipped from upright
+  source?: 'live' | 'sim';
+}
+
+export type SegmentKind = 'transit' | 'storage';
+export type Leg = 'farm_factory' | 'factory_retail';
+
+export interface Segment {
+  id: number;
+  lot_id: number;
+  kind: SegmentKind;
+  leg: Leg | null;
+  device_id: string | null;
+  driver_name: string | null;
+  assumed_temp_c: number | null;
+  started_at: number;
+  ended_at: number | null;
+  readings: Reading[];
+}
+
+export type LotStatus = 'in_transit' | 'arrived' | 'in_storage' | 'split' | 'at_retail';
+export type FreshState = 'fresh' | 'watch' | 'risk' | 'unknown';
+
+export interface Lot {
+  id: number;
+  code: string;
+  profile_id: number;
+  produce_name: string;
+  quantity: number;
+  unit: string;
+  origin: string;
+  destination: string;
+  parent_lot_id: number | null;
+  initial_age_days: number;
+  status: LotStatus;
+  created_at: number;
+}
+
+export interface HandlingEvent {
+  ts: number;
+  kind: 'knock' | 'tilt';
+  triggers: string[]; // e.g. ['shock','tap']
+  duration_s?: number;
+}
+
+export interface SegmentResult {
+  segment_id: number;
+  kind: SegmentKind;
+  leg: Leg | null;
+  started_at: number;
+  ended_at: number | null;
+  consumed_low: number; // fraction of reference shelf life
+  consumed_high: number;
+  measured_min: number;
+  unknown_min: number;
+  assumed_min: number;
+  chill_min: number;
+  temp: { min: number; max: number; mean: number } | null;
+  light_min: { dark: number; dim: number; bright: number };
+  rh_min_by_band: { low: number; normal: number; high: number };
+  /** Minutes where the two probes differed by 3 °C or more. */
+  gradient_min: number;
+  /** A transparent, provisional quality reserve used for non-temperature signals. */
+  sensor_penalty: number;
+  sensor_penalties: { humidity: number; light: number; handling: number };
+  events: HandlingEvent[];
+}
+
+export interface Estimate {
+  state: FreshState;
+  days_left_low: number;
+  days_left_high: number;
+  consumed_low: number;
+  consumed_high: number;
+  spoiled_fraction_low: number;
+  spoiled_fraction_high: number;
+  spoiled_qty_low: number;
+  spoiled_qty_high: number;
+  measured_min: number;
+  unknown_min: number;
+  assumed_min: number;
+  chill_min: number;
+  events: number;
+  gradient_min: number;
+  sensor_penalty: number;
+  sensor_penalties: { humidity: number; light: number; handling: number };
+  /** A conservative operational date, never a food-safety or expiry date. */
+  dispatch_by_ts: number | null;
+  segments: SegmentResult[];
+  assumptions: string[];
+  unsupported: string[];
+}
