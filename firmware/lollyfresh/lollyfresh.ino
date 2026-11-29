@@ -39,7 +39,11 @@ const int PIN_LED_B = 6;
 // ---------- behaviour switches (check on the bench) ----------
 const bool LED_COMMON_ANODE = false;  // true if the LED lights when its pin goes LOW
 const int STEM_DO_ALARM_LEVEL = HIGH; // pin level of HW-503 DO when above its threshold
-const bool LIGHT_INVERTED = false;    // true if the light number goes DOWN as it gets brighter
+// Bench-checked with this kit: both modules report the opposite logical direction from the
+// dashboard convention. Keep the server contract stable: higher photo_adc = brighter and
+// tilt_state 1 = tipped away from the upright position.
+const bool LIGHT_INVERTED = true;     // this LDR's raw number goes DOWN as it gets brighter
+const bool TILT_INVERTED = true;      // this tilt module's current upright/tipped output is reversed
 
 // ---------- calibration ----------
 // Same conversion as the hardware team's test sketch: 10 kOhm divider, thermistor wired to +,
@@ -130,7 +134,8 @@ void takeSample() {
   s.shock = shockFlag; shockFlag = false;
   s.tap = tapFlag; tapFlag = false;
   interrupts();
-  s.tilt = (PIN_TILT >= 0 && digitalRead(PIN_TILT) != uprightLevel) ? 1 : 0;
+  const bool tipped = PIN_TILT >= 0 && digitalRead(PIN_TILT) != uprightLevel;
+  s.tilt = TILT_INVERTED ? !tipped : tipped;
   s.alarm = (PIN_STEM_DO >= 0 && digitalRead(PIN_STEM_DO) == STEM_DO_ALARM_LEVEL) ? 1 : 0;
 
   if (count == BUFFER_SIZE) { head = (head + 1) % BUFFER_SIZE; count--; }  // full: drop the oldest
