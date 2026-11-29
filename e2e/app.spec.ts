@@ -10,7 +10,7 @@ test('a clean simulated mission stays connected across Driver, Warehouse and Ret
   await page.locator('#mission-produce').fill('Tomatoes');
   await page.locator('#mission-quantity').fill('120');
   await page.locator('#mission-driver').fill('Aarav');
-  await page.getByRole('button', { name: 'Start farm-to-factory mission' }).click();
+  await page.getByRole('button', { name: 'Start farm-to-warehouse mission' }).click();
 
   await expect(page).toHaveURL(/\/trip\/LF-\d{4}$/);
   const code = page.url().split('/').pop()!;

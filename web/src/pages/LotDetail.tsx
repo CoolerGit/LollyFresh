@@ -179,10 +179,10 @@ function Journey({ segs, results, status }: { segs: Segment[]; results: SegmentR
     const len = duration(((s.ended_at ?? Date.now()) - s.started_at) / 60_000);
     return s.kind === 'transit'
       ? { title: s.leg ? LEG_LABEL[s.leg] : 'Transport', detail: `${len}, ${used} of shelf life. Driver ${s.driver_name ?? 'unknown'}, sensor ${s.device_id}.`, state: s.ended_at ? 'done' : 'now', icon: 'truck' }
-      : { title: 'Factory storage', detail: `${len} at ${s.assumed_temp_c} °C (entered, not measured), ${used} of shelf life.`, state: s.ended_at ? 'done' : 'now', icon: 'building-2' };
+      : { title: 'Warehouse storage', detail: `${len} at ${s.assumed_temp_c} °C (entered, not measured), ${used} of shelf life.`, state: s.ended_at ? 'done' : 'now', icon: 'building-2' };
   });
   const hasLeg2 = segs.some((s) => s.leg === 'factory_retail');
-  if (!segs.some((s) => s.kind === 'storage') && !hasLeg2 && status !== 'at_retail') steps.push({ title: 'Factory storage', detail: 'Not yet.', state: 'next', icon: 'building-2' });
+  if (!segs.some((s) => s.kind === 'storage') && !hasLeg2 && status !== 'at_retail') steps.push({ title: 'Warehouse storage', detail: 'Not yet.', state: 'next', icon: 'building-2' });
   if (!hasLeg2 && status !== 'at_retail') steps.push({ title: LEG_LABEL.factory_retail, detail: 'Not yet.', state: 'next', icon: 'truck' });
   steps.push({ title: 'At the retailer', detail: status === 'at_retail' ? 'Delivered.' : 'Not yet.', state: status === 'at_retail' ? 'done' : 'next', icon: 'store-2' });
   return (

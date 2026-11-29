@@ -90,15 +90,24 @@ export function openDb(file: string) {
   // lot travelling beside that sensor without changing the normal one-lot workflow.
   if (!segmentCols.some((c) => c.name === 'shared_sensor')) db.exec('ALTER TABLE segments ADD COLUMN shared_sensor INTEGER NOT NULL DEFAULT 0');
   if (!segmentCols.some((c) => c.name === 'simulated')) db.exec('ALTER TABLE segments ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0');
-  // The three network locations are master data, not demo lots.  They make a blank installation
-  // immediately usable without inventing inventory or sensor history.
+  // The three network locations are master data, not demo lots. They make a blank installation
+  // immediately usable without inventing inventory or sensor history. `factory` is the legacy
+  // schema type for the warehouse; the user-facing name is always Warehouse.
   const haveLocation = db.prepare('SELECT 1 FROM locations LIMIT 1').get();
   if (!haveLocation) {
     const put = db.prepare('INSERT INTO locations (name, type) VALUES (?, ?)');
     put.run('Farm', 'farm');
-    put.run('Factory', 'factory');
+    put.run('Warehouse', 'factory');
     put.run('Retailer', 'retailer');
   }
+  // Upgrade a database created by the previous build, without changing custom locations.
+  db.prepare(`UPDATE locations SET name = 'Warehouse'
+    WHERE type = 'factory' AND name = 'Factory'
+      AND NOT EXISTS (SELECT 1 FROM locations WHERE name = 'Warehouse' COLLATE NOCASE)`).run();
+  db.prepare(`DELETE FROM locations WHERE type = 'factory' AND name = 'Factory'
+    AND EXISTS (SELECT 1 FROM locations WHERE name = 'Warehouse' COLLATE NOCASE)`).run();
+  db.prepare(`UPDATE lots SET origin = 'Warehouse' WHERE origin = 'Factory'`).run();
+  db.prepare(`UPDATE lots SET destination = 'Warehouse' WHERE destination = 'Factory'`).run();
   return db;
 }
 

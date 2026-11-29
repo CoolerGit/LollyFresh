@@ -1,6 +1,6 @@
 # LollyFresh
 
-A sensor "lollipop" (ESP32 plus temperature, humidity, light, shock, tap and tilt modules) rides inside a produce crate on the two transport legs of the supply chain: farm to factory, and factory to retailer. Readings reach this dashboard over Web Bluetooth (through the driver's Android phone) or straight from the ESP32 over wifi. The dashboard estimates how many days of shelf life each lot has left and how much of it is likely unsellable.
+A sensor "lollipop" (ESP32 plus temperature, humidity, light, shock, tap and tilt modules) rides inside a produce crate on the two transport legs of the supply chain: farm to warehouse, and warehouse to retailer. Readings reach this dashboard over Web Bluetooth (through the driver's Android phone) or straight from the ESP32 over wifi. The dashboard estimates how many days of shelf life each lot has left and how much of it is likely unsellable.
 
 Any produce works. Three crops have study-backed reference profiles (firm-ripe tomato, Folva potato, dry Red Creole onion); everything else gets its profile from the AI provider.
 
@@ -18,7 +18,7 @@ Development with hot reload: `npm run dev:server` in one terminal, `npm run dev:
 
 Reset the demo: stop the server and delete `data/`. The app deliberately does **not** create
 fake lots at startup. It only creates the three route records used by the dropdowns: Farm,
-Factory and Retailer.
+Warehouse and Retailer.
 
 Tests: `npm test` (engine and API, Node's test runner) and `npm run e2e` (Playwright, builds the app and runs it against an in-memory database; screenshots land in `test-results/shots/`).
 
@@ -28,11 +28,11 @@ The landing screen is intentionally empty until somebody creates a mission. For 
 demo, leave **Use simulated conditions** enabled; it produces clearly labelled simulated readings
 and saves the same arrival record as a real sensor journey.
 
-1. **Driver** creates one Farm → Factory mission. Both route fields are database-backed dropdowns.
+1. **Driver** creates one Farm → Warehouse mission. Both route fields are database-backed dropdowns.
 2. The driver watches the live condition screen and ends the journey. The app saves an immutable
    freshness/condition snapshot for the warehouse.
 3. **Warehouse** receives the lot, enters its storage temperature, and makes it ready for pickup.
-4. **Driver** starts the Factory → Retailer journey from their own pickup list, then ends it.
+4. **Driver** starts the Warehouse → Retailer journey from their own pickup list, then ends it.
 5. **Retailer** sees the delivered lot, sell-by guidance, chain of custody, and the saved arrival
    snapshot. The retailer does not manage inventory or control journeys.
 
@@ -63,13 +63,13 @@ Model output is validated and clamped to plausible ranges before it is saved. Wi
 - Every interval between readings spends `minutes / (shelf_days × 1440) × Q10^((T − T_ideal)/10)` of shelf life, using the stem probe (HW-503, near the produce). Below the chilling threshold colder buys nothing, and the minutes are flagged.
 - The range comes from sensor accuracy (±1 °C for the stem probe) and from gaps: anything over 30 s without a reading is unknown time, spread between ideal and last-known temperature.
 - The head's DHT11 reads crate air beside the ESP32, which runs warm. It is used for temperature only when the stem reading is missing (at its ±2 °C accuracy). A gap of 3 °C or more between air and stem, held for 2 minutes, is flagged for the receiver to check airflow; it never changes the days.
-- Storage at the factory is counted at the temperature the factory enters and labelled as assumed.
+- Storage at the warehouse is counted at the temperature the warehouse enters and labelled as assumed.
 - Likely unsellable = share of items past their own shelf life, assuming ±20% item-to-item spread (normal distribution).
 - Knocks, tilts, humidity and light are logged and shown under "Other conditions". They never change the days: a vibration switch fires constantly on a truck and cannot tell drop height or bruising, and there is no calibrated humidity or light factor yet. Add one only with crate trial data behind it.
 - Folva potatoes also get a separate greening figure: bright minutes against the study's lit-hour benchmark (32 h at 20 °C, 144 h at 6 °C, interpolated between). It is reported on its own, never added to shelf life.
 - Dispatch-by date: days left (low estimate) minus a buffer of 10% of the shelf life, clamped to 0.5 to 3 days. An operational date, not a food-safety date.
 - Split lots inherit their parent's history up to the split, once.
-- A factory can start a **Shared-sensor shipment** from the Forecasts tab: select 2–20 co-located existing lots and one sensor. Every reading is retained against every selected lot, while each lot keeps its own crop profile, history and forecast. The app labels this as a shared-environment estimate. End the trip from any participating lot to end the shared journey for all of them.
+- A warehouse can start a **Shared-sensor shipment** from the Forecasts tab: select 2–20 co-located existing lots and one sensor. Every reading is retained against every selected lot, while each lot keeps its own crop profile, history and forecast. The app labels this as a shared-environment estimate. End the trip from any participating lot to end the shared journey for all of them.
 
 ## Firmware
 

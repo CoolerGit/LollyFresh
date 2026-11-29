@@ -79,7 +79,7 @@ export function Overview() {
             </div>
             <div className="span-7 grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 'var(--s-3)' }}>
               <Stat icon="truck" label="On the road" value={count('in_transit')} />
-              <Stat icon="building-2" label="At the factory" value={count('in_storage')} />
+              <Stat icon="building-2" label="At the warehouse" value={count('in_storage')} />
               <Stat icon="store-2" label="At retailers" value={count('at_retail')} />
             </div>
           </section>
@@ -88,7 +88,7 @@ export function Overview() {
             <div className="span-8 stack">
               <h2>Lot board</h2>
               {board.length === 0
-                ? <Empty title="No arrivals yet">Driver-created missions appear here when their first journey ends at the factory.</Empty>
+                ? <Empty title="No arrivals yet">Driver-created missions appear here when their first journey ends at the warehouse.</Empty>
                 : <div className="grid grid-2">{board.map((v, i) => <LotTicket key={v.lot.id} v={v} index={i} />)}</div>}
             </div>
             <aside className="span-4 stack" aria-labelledby="events-h">

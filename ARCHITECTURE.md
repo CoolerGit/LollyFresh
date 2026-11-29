@@ -8,13 +8,13 @@ The calibrated firmware under `firmware/lollyfresh/` is outside this redesign an
 
 ```text
 Driver creates mission
-        │ Farm → Factory (simulated or real sensor)
+        │ Farm → Warehouse (simulated or real sensor)
         ▼
 Driver ends first journey ──► immutable arrival snapshot
         ▼
 Warehouse receives and stores
         ▼
-Driver collects and starts Factory → Retailer journey
+Driver collects and starts Warehouse → Retailer journey
         ▼
 Driver ends second journey ─► immutable arrival snapshot
         ▼
@@ -36,11 +36,11 @@ in the demo UI rather than pretending this is security.
 
 ## Data model
 
-- **locations** — small route registry: every place has one type: `farm`, `factory`, or `retailer`.
+- **locations** — small route registry: every place has one user-facing type: Farm, Warehouse or Retailer.
   The mission forms load this table through `/api/locations`; no route list lives in React.
 - **lots** — the produce identity, amount, current location and state.
 - **segments** — a contiguous period of transit or entered-temperature storage. Transit segments
-  have a leg (`farm_factory` or `factory_retail`), driver, sensor ID and a simulated flag.
+  have a Farm → Warehouse or Warehouse → Retailer leg, driver, sensor ID and a simulated flag.
 - **readings** — append-only sensor/simulator samples tied to one transport segment.
 - **custody_events** — append-only evidence of create, arrive, store, dispatch and delivery steps.
 - **journey_snapshots** — an immutable condition record written the moment a driver ends a
@@ -49,10 +49,10 @@ in the demo UI rather than pretending this is security.
 ## Mission state machine
 
 ```text
-in_transit (farm → factory)
+in_transit (farm → warehouse)
   -- driver ends --> arrived
   -- warehouse stores --> in_storage
-  -- driver starts retailer leg --> in_transit (factory → retailer)
+  -- driver starts retailer leg --> in_transit (warehouse → retailer)
   -- driver ends --> at_retail
 ```
 

@@ -204,7 +204,7 @@ export function estimate(p: Profile, segments: Segment[], initialAgeDays: number
     `Shelf life varies about ±${CONFIG.spoilCv * 100}% item to item.`,
   ];
   if (initialAgeDays > 0) assumptions.push(`${initialAgeDays} days between harvest and pickup, counted at ideal storage.`);
-  if (sum('assumed_min') > 0) assumptions.push('Storage time uses the temperature the factory entered, not a measurement.');
+  if (sum('assumed_min') > 0) assumptions.push('Storage time uses the temperature the warehouse entered, not a measurement.');
   if (sum('measured_min') > 0) assumptions.push(`Readings are taken as accurate to ±${CONFIG.tempUncertaintyC} °C (stem probe), or ±${CONFIG.airUncertaintyC} °C where only the air probe reported. That sets the range.`);
   if (sum('unknown_min') > 0) assumptions.push('Gaps without readings are spread between ideal and last-known temperature.');
   if (sum('gradient_min') > 0) assumptions.push(`Crate air and the stem probe differed by ${CONFIG.gradientFlagC} °C or more for ${Math.round(sum('gradient_min'))} minutes. Check airflow; the estimate still uses the stem probe.`);

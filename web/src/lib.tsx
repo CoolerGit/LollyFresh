@@ -144,9 +144,9 @@ export function duration(min: number) {
 
 export const STATE_LABEL: Record<FreshState, string> = { fresh: 'Fresh', watch: 'Watch', risk: 'At risk', unknown: 'No data' };
 export const STATUS_LABEL: Record<Lot['status'], string> = {
-  in_transit: 'In transit', arrived: 'Arrived at factory', in_storage: 'In storage', split: 'Split', at_retail: 'At retailer',
+  in_transit: 'In transit', arrived: 'Arrived at warehouse', in_storage: 'In storage', split: 'Split', at_retail: 'At retailer',
 };
-export const LEG_LABEL = { farm_factory: 'Farm to factory', factory_retail: 'Factory to retailer' } as const;
+export const LEG_LABEL = { farm_factory: 'Farm to warehouse', factory_retail: 'Warehouse to retailer' } as const;
 
 /** "3.8 to 4.6 days", or "About 16.9 days" when the range rounds to one number. */
 export function daysText(e: Estimate) {

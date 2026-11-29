@@ -14,7 +14,7 @@ const call = async (method: string, path: string, body?: unknown) => {
   // Routes are selected from the location registry. Most tests exercise sensor
   // and forecast behaviour, so give those fixtures the canonical demo route.
   const payload = path === '/api/lots' && body && typeof body === 'object'
-    ? { ...(body as object), origin: 'Farm', destination: 'Factory' }
+    ? { ...(body as object), origin: 'Farm', destination: 'Warehouse' }
     : body;
   const res = await fetch(base() + path, { method, headers: { 'content-type': 'application/json' }, body: payload ? JSON.stringify(payload) : undefined });
   return { status: res.status, data: (await res.json()) as any };
@@ -26,7 +26,7 @@ test('a fresh database has route choices but no fake operational lots', () => {
     .map(({ name, type }) => ({ name, type }));
   assert.deepEqual(locations, [
     { name: 'Farm', type: 'farm' },
-    { name: 'Factory', type: 'factory' },
+    { name: 'Warehouse', type: 'factory' },
     { name: 'Retailer', type: 'retailer' },
   ]);
   assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM lots').get() as { n: number }).n, 0);
@@ -38,9 +38,9 @@ test('the location endpoint supplies the dropdown registry', async () => {
   assert.deepEqual(locations.data.map((location: { type: string }) => location.type), ['farm', 'factory', 'retailer']);
 });
 
-test('full journey: farm → factory → store → split → retail leg → delivered', async () => {
+test('full journey: farm → warehouse → store → split → retail leg → delivered', async () => {
   const created = await call('POST', '/api/lots', {
-    produce: 'tomatoes', quantity: 50, unit: 'kg', origin: 'Farm A', destination: 'Factory B', driver: 'Ali', device_id: 'T-1',
+    produce: 'tomatoes', quantity: 50, unit: 'kg', origin: 'Farm A', destination: 'Warehouse B', driver: 'Ali', device_id: 'T-1',
   });
   assert.equal(created.status, 200);
   const code = created.data.lot.code;

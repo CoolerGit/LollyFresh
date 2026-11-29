@@ -3,7 +3,7 @@ import { Link, navigate, useData, STATUS_LABEL, f1, f0, type LotView } from '../
 import { Empty, ErrorCard, Icon, LotTicket, Skeletons, StateChip } from '../ui.tsx';
 
 const FILTERS = [
-  ['all', 'All'], ['in_transit', 'On the road'], ['factory', 'At factory'], ['at_retail', 'At retailers'],
+  ['all', 'All'], ['in_transit', 'On the road'], ['factory', 'At warehouse'], ['at_retail', 'At retailers'],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
 

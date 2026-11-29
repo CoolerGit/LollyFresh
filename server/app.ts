@@ -103,10 +103,11 @@ function newCode(db: Db): string {
 
 /** Resolve a named master-data location and return its canonical spelling.  The UI gets these
  * values from GET /api/locations, so route fields are dropdowns rather than arbitrary strings. */
+const locationLabel: Record<LocationType, string> = { farm: 'farm', factory: 'warehouse', retailer: 'retailer' };
 function routeLocation(db: Db, raw: unknown, type: LocationType, field: string) {
   const name = str(raw, field);
   const location = getLocation(db, name, type);
-  if (!location) throw bad(`${field} must be a ${type} from the location list.`);
+  if (!location) throw bad(`${field} must be a ${locationLabel[type]} from the location list.`);
   return location.name;
 }
 
@@ -249,10 +250,10 @@ route('POST', '/api/lots', async ({ db, body, now }) => {
   const produce = str(body.produce, 'Produce');
   const quantity = numIn(body.quantity, 'Quantity', 0.01, 1_000_000)!;
   const unit = ['kg', 'crates', 'units'].includes(body.unit) ? body.unit : 'kg';
-  // A new mission always begins on the farm and arrives at the factory.  The second leg is
+  // A new mission always begins on the farm and arrives at the warehouse. The second leg is
   // created later by the driver from the warehouse pickup queue.
-  const origin = routeLocation(db, body.origin, 'farm', 'From');
-  const destination = routeLocation(db, body.destination, 'factory', 'To');
+  const origin = routeLocation(db, body.origin, 'farm', 'Origin');
+  const destination = routeLocation(db, body.destination, 'factory', 'Destination');
   const driver = str(body.driver, 'Driver', 60);
   const simulated = truthy(body.simulated);
   const age = numIn(body.initial_age_days, 'Days since harvest', 0, 365, false) ?? 0;
@@ -310,7 +311,7 @@ route('POST', '/api/lots/:code/end-trip', ({ db, params, body, now }) => {
 
 route('POST', '/api/lots/:code/store', ({ db, params, body, now }) => {
   const lot = lotOr404(db, params[0]);
-  if (lot.status !== 'arrived') throw new HttpError(409, `${lot.code} must arrive at the factory before it can be stored.`);
+  if (lot.status !== 'arrived') throw new HttpError(409, `${lot.code} must arrive at the warehouse before it can be stored.`);
   const t = numIn(body.assumed_temp_c, 'Storage temperature', -5, 40)!;
   db.prepare(`INSERT INTO segments (lot_id, kind, assumed_temp_c, started_at) VALUES (?, 'storage', ?, ?)`).run(lot.id, t, now);
   setStatus(db, lot.id, 'in_storage');
@@ -320,7 +321,7 @@ route('POST', '/api/lots/:code/store', ({ db, params, body, now }) => {
 
 route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
   const lot = lotOr404(db, params[0]);
-  if (!['arrived', 'in_storage'].includes(lot.status)) throw new HttpError(409, `${lot.code} can only be split at the factory.`);
+  if (!['arrived', 'in_storage'].includes(lot.status)) throw new HttpError(409, `${lot.code} can only be split at the warehouse.`);
   const parts = Array.isArray(body.parts) ? body.parts : [];
   if (parts.length < 2 || parts.length > 10) throw bad('Split into 2 to 10 parts.');
   const parsed = parts.map((p: any, i: number) => ({
@@ -353,25 +354,25 @@ route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
 
 route('POST', '/api/lots/:code/leg2', ({ db, params, body, now }) => {
   const lot = lotOr404(db, params[0]);
-  if (lot.status !== 'in_storage') throw new HttpError(409, `${lot.code} must be received into factory storage before a driver can start the retail leg.`);
+  if (lot.status !== 'in_storage') throw new HttpError(409, `${lot.code} must be received into warehouse storage before a driver can start the retail leg.`);
   const driver = str(body.driver, 'Driver', 60);
   const dest = routeLocation(db, body.destination, 'retailer', 'To');
   const simulated = truthy(body.simulated);
   const device = str(body.device_id, 'Crate sensor ID', 40, !simulated) || `SIM-${lot.code}-RETAIL`;
-  const factory = singleLocation(db, 'factory');
+  const warehouse = singleLocation(db, 'factory');
   db.exec('BEGIN');
   try {
     endOpen(db, lot.id, now);
     startTransit(db, lot.id, 'factory_retail', device, driver, now, false, simulated);
-    db.prepare('UPDATE lots SET origin = ?, destination = ? WHERE id = ?').run(factory, dest, lot.id);
+    db.prepare('UPDATE lots SET origin = ?, destination = ? WHERE id = ?').run(warehouse, dest, lot.id);
     setStatus(db, lot.id, 'in_transit');
-    addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'driver'), `Driver ${driver} picked up at ${factory} for ${dest}, ${simulated ? 'simulated tracker' : `sensor ${device}`}`);
+    addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'driver'), `Driver ${driver} picked up at ${warehouse} for ${dest}, ${simulated ? 'simulated tracker' : `sensor ${device}`}`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLot(db, lot.id)!, now, true);
 });
 
-/** Starts several existing factory lots together under one physical sensor.  The sensor is
+/** Starts several existing warehouse lots together under one physical sensor. The sensor is
  * measuring their shared environment, so each lot keeps its own crop profile and estimate. */
 route('POST', '/api/shipments', ({ db, body, now }) => {
   const codes: string[] = Array.isArray(body.lot_codes)
@@ -383,7 +384,7 @@ route('POST', '/api/shipments', ({ db, body, now }) => {
   const dest = str(body.destination, 'Destination', 80, false);
   const lots = codes.map((code) => lotOr404(db, code));
   for (const lot of lots) if (!['arrived', 'in_storage'].includes(lot.status))
-    throw new HttpError(409, `${lot.code} must be at the factory before it can join this shipment.`);
+    throw new HttpError(409, `${lot.code} must be at the warehouse before it can join this shipment.`);
   if (deviceBusy(db, device)) throw new HttpError(409, `Crate sensor ${device} is already on another live trip. End it before starting this shared shipment.`);
   db.exec('BEGIN');
   try {

@@ -24,16 +24,15 @@ export function NewLot() {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Profile | null | undefined>(undefined);
   const farms = useMemo(() => (locations ?? []).filter((location) => location.type === 'farm'), [locations]);
-  const factories = useMemo(() => (locations ?? []).filter((location) => location.type === 'factory'), [locations]);
+  const warehouses = useMemo(() => (locations ?? []).filter((location) => location.type === 'factory'), [locations]);
 
   useEffect(() => {
     if (!locations?.length) return;
-    setF((current) => ({
-      ...current,
-      origin: current.origin || farms[0]?.name || '',
-      destination: current.destination || factories[0]?.name || '',
-    }));
-  }, [locations, farms, factories]);
+    // A saved value from an earlier demo (for example the old "Factory" name) must never
+    // leave a visually blank select whose stale value then fails server validation.
+    const chosen = (value: string, options: Location[]) => options.some((location) => location.name === value) ? value : options[0]?.name || '';
+    setF((current) => ({ ...current, origin: chosen(current.origin, farms), destination: chosen(current.destination, warehouses) }));
+  }, [locations, farms, warehouses]);
 
   useEffect(() => {
     const name = f.produce.trim();
@@ -53,7 +52,7 @@ export function NewLot() {
     const quantity = Number(f.quantity);
     if (!f.quantity || !Number.isFinite(quantity) || quantity <= 0) next.quantity = 'Enter a quantity above zero.';
     if (!f.origin) next.origin = 'Choose the farm.';
-    if (!f.destination) next.destination = 'Choose the factory.';
+    if (!f.destination) next.destination = 'Choose the warehouse.';
     if (!f.driver.trim()) next.driver = 'Enter the driver name for this mission.';
     if (!simulated && !f.device_id.trim()) next.device_id = 'Enter the ID printed on the sensor stick.';
     const age = f.initial_age_days === '' ? 0 : Number(f.initial_age_days);
@@ -103,7 +102,7 @@ export function NewLot() {
         <div>
           <p className="small soft">Driver workspace</p>
           <h1>Create a mission</h1>
-          <p className="soft">Start one crate’s farm-to-factory journey. The warehouse receives the same mission when you arrive.</p>
+          <p className="soft">Start one crate’s farm-to-warehouse journey. The warehouse receives the same mission when you arrive.</p>
         </div>
       </div>
       <div className="grid grid-12">
@@ -130,9 +129,9 @@ export function NewLot() {
               </select>
             </Field>
             <Field id="mission-destination" label="To" error={errors.destination}>
-              <select id="mission-destination" className="input" value={f.destination} onChange={set('destination')} disabled={!factories.length}>
-                {!factories.length && <option value="">Loading factories…</option>}
-                {factories.map((location) => <option key={location.id} value={location.name}>{location.name}</option>)}
+              <select id="mission-destination" className="input" value={f.destination} onChange={set('destination')} disabled={!warehouses.length}>
+                {!warehouses.length && <option value="">Loading warehouses…</option>}
+                {warehouses.map((location) => <option key={location.id} value={location.name}>{location.name}</option>)}
               </select>
             </Field>
           </div>
@@ -148,7 +147,7 @@ export function NewLot() {
             {input('device_id', { autoComplete: 'off', placeholder: 'LOLLY-07', spellCheck: false })}
           </Field>}
           <button className="btn primary block" type="submit" disabled={busy || !locations}>
-            <Icon name="truck" />{busy ? 'Starting mission…' : 'Start farm-to-factory mission'}
+            <Icon name="truck" />{busy ? 'Starting mission…' : 'Start farm-to-warehouse mission'}
           </button>
         </form>
         <aside className="span-5 stack" aria-live="polite">
