@@ -93,9 +93,9 @@ export interface SegmentResult {
   gradient_min: number;
   /** Folva potatoes only: share of the study's greening benchmark used. Never added to shelf life. */
   greening_used: number | null;
-  /** Transparent, calibration-needed quality costs from non-temperature kit signals. */
-  signal_used: { humidity: number; light: number; handling: number; gradient: number };
   events: HandlingEvent[];
+  /** [timestamp, cumulative conservative shelf life used within this segment], thinned for charting. */
+  trace: [number, number][];
 }
 
 export interface Estimate {
@@ -115,7 +115,6 @@ export interface Estimate {
   events: number;
   gradient_min: number;
   greening_used: number | null;
-  signal_used: { humidity: number; light: number; handling: number; gradient: number };
   /** A conservative operational date, never a food-safety or expiry date. */
   dispatch_by_ts: number | null;
   segments: SegmentResult[];

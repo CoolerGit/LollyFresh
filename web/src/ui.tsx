@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ICONS, type IconName } from './icons.ts';
 import type { Estimate, FreshState, Profile } from '../../shared/types.ts';
-import { Link, STATE_LABEL, f1, LEG_LABEL, STATUS_LABEL, type LotView } from './lib.tsx';
+import { Link, STATE_LABEL, f1, LEG_LABEL, STATUS_LABEL, useData, when, type CustodyEvent, type LotView } from './lib.tsx';
 
 export function Icon({ name, label }: { name: IconName; label?: string }) {
   return (
@@ -87,5 +87,46 @@ export function Logo() {
       <circle cx="32" cy="22" r="18" fill="var(--fresh)" stroke="var(--ink)" strokeWidth="4" />
       <path d="M32 8a14 14 0 0 1 0 28" fill="var(--watch)" stroke="var(--ink)" strokeWidth="4" />
     </svg>
+  );
+}
+
+export function Summary({ code, stamp }: { code: string; stamp: string }) {
+  const { data, loading } = useData<{ text: string; ai: boolean }>(`/api/lots/${code}/summary?s=${stamp}`);
+  return (
+    <div className="card stack">
+      <div className="card-head" style={{ marginBottom: 0 }}>
+        <h3>Handover note</h3>
+        {data && <span className={`chip ${data.ai ? 'cobalt' : 'plain'}`}>{data.ai ? 'Written by AI' : 'From the numbers'}</span>}
+      </div>
+      {loading && !data ? <div className="skeleton" style={{ minHeight: 80 }} /> : <p>{data?.text ?? 'Could not write a note for this lot.'}</p>}
+    </div>
+  );
+}
+
+const CUSTODY: Record<string, [string, IconName]> = {
+  created: ['Lot created', 'add'], arrived: ['Arrived', 'truck'], stored: ['Into cold store', 'building-2'], split: ['Split', 'git-branch'],
+  dispatched: ['Sent out', 'truck'], received: ['Received by retailer', 'store-2'], problem: ['Problem reported', 'warning'],
+};
+const WHO: Record<string, string> = { driver: 'Driver', warehouse: 'Warehouse', retailer: 'Retailer' };
+
+/** Append-only chain of custody, oldest first. Events from a parent lot are marked with its code. */
+export function CustodyTrail({ events }: { events?: CustodyEvent[] }) {
+  if (!events?.length) return <p className="small soft">No hand-overs recorded yet.</p>;
+  const own = events[events.length - 1].lot_code;
+  return (
+    <ol className="timeline">
+      {events.map((e, i) => {
+        const [title, icon] = CUSTODY[e.kind] ?? [e.kind, 'check'];
+        return (
+          <li key={i}>
+            <span className={`dot ${e.kind === 'problem' ? 'warn' : 'done'}`}><Icon name={icon} /></span>
+            <div>
+              <strong>{title}</strong> <span className="tiny soft num">{when(e.at)}</span>
+              <p className="small soft">{WHO[e.actor_role] ?? e.actor_role}{e.actor_name ? `, ${e.actor_name}` : ''}. {e.note}{e.lot_code !== own ? ` (${e.lot_code})` : ''}</p>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

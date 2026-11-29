@@ -1,16 +1,19 @@
 import { useRef, useState } from 'react';
 import type { Estimate, Segment, SegmentResult } from '../../../shared/types.ts';
 import { onionMassLossRate, studyFor, tomatoFirmnessRate } from '../../../shared/studies.ts';
-import { api, daysText, duration, f0, f1, Link, LEG_LABEL, navigate, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
+import { actor, api, daysText, duration, f0, f1, Link, LEG_LABEL, navigate, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
+import { RetailLot } from './Incoming.tsx';
 import { QualityChart, TempChart } from '../chart.tsx';
-import { ErrorCard, Field, Icon, Skeletons } from '../ui.tsx';
+import { CustodyTrail, ErrorCard, Field, Icon, Skeletons, Summary } from '../ui.tsx';
 import { ProfileCard } from './Profiles.tsx';
 
 export function LotDetail({ code }: { code: string }) {
+  const { role } = useRole();
   const { data: v, error, reload, setData } = useData<LotView>(`/api/lots/${code}`, 8000);
   if (error && !v) return <ErrorCard message={error} onRetry={reload} />;
   if (!v) return <Skeletons n={3} />;
-  return <Detail v={v} onChange={(nv) => (nv ? setData(nv) : reload())} />;
+  const onChange = (nv?: LotView) => (nv ? setData(nv) : reload());
+  return role === 'retailer' ? <RetailLot v={v} onChange={onChange} /> : <Detail v={v} onChange={onChange} />;
 }
 
 function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }) {
@@ -31,7 +34,7 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
         </div>
         <Actions v={v} onChange={onChange} />
       </div>
-      {v.shared_with?.length ? <div className="card quiet"><strong>Shared-sensor shipment.</strong> This lot is using the same crate-environment readings as {v.shared_with.join(', ')}. Its freshness forecast is still calculated with this lot’s own produce profile.</div> : null}
+      {v.shared_with?.length ? <div className="card quiet"><strong>Shared environment.</strong> This lot is using the same crate-environment readings as {v.shared_with.join(', ')}. Its freshness forecast is still calculated with this lot’s own produce profile.</div> : null}
 
       <section className="grid grid-12" aria-label="Estimate">
         <div className={`hero-figure hero-enter span-5 state-${e.state}`}>
@@ -77,7 +80,7 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
           {shownResult?.temp && (
             <p className="small soft num">Near the produce: {f1(shownResult.temp.min)} to {f1(shownResult.temp.max)} °C, mean {f1(shownResult.temp.mean)} °C. Ideal is {profile.ref_temp_c} °C.</p>
           )}
-          {shown && shownResult && <><h3>Conservative quality forecast</h3><QualityChart readings={shown.readings} events={shownResult.events} profile={profile} priorUsed={Math.max(0, e.consumed_high - shownResult.consumed_high)} /><p className="small soft">Each point is calculated from the timestamped sensor interval. Tap a point for its forecast quality-hours used.</p></>}
+          {shown && shownResult && <><h3>Shelf-life window on this leg</h3><QualityChart trace={shownResult.trace} priorUsed={usedBefore(e, shownResult, lot.initial_age_days / profile.shelf_days)} /></>}
         </div>
         <aside className="card span-4 stack" aria-labelledby="journey-h">
           <h2 id="journey-h">Journey</h2>
@@ -93,6 +96,7 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
 
       <section className="grid grid-cards">
         <Conditions e={e} />
+        <div className="card stack"><h3>Custody trail</h3><CustodyTrail events={v.custody} /></div>
         <Summary code={lot.code} stamp={`${lot.status}-${Math.round(e.days_left_low * 10)}`} />
         <ProfileCard p={profile} />
         <div className="card stack">
@@ -133,6 +137,12 @@ function Meter({ e, ageDays, shelfDays }: { e: Estimate; ageDays: number; shelfD
   );
 }
 
+/** Conservative shelf life used before a segment starts: pickup age plus every earlier segment. */
+function usedBefore(e: Estimate, seg: SegmentResult, ageShare: number) {
+  const i = e.segments.indexOf(seg);
+  return ageShare + e.segments.slice(0, i).reduce((a, s) => a + s.consumed_high, 0);
+}
+
 const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 
 /** Everything the other sensors saw. Shown beside the estimate, never folded into the days. */
@@ -151,15 +161,13 @@ function Conditions({ e }: { e: Estimate }) {
     const g = Math.min(1, e.greening_used);
     rows.push(['Folva greening benchmark used', g > 0 && g < 0.1 ? `${(g * 100).toFixed(1)}%` : pct(g)]);
   }
-  const cost = (v: number) => `${(v * 100).toFixed(v > 0 && v < .001 ? 2 : 1)}% (${(v * 24).toFixed(1)} quality-hours per configured shelf-life day)`;
-  rows.push(['Humidity forecast adjustment', cost(e.signal_used.humidity)], ['Light forecast adjustment', cost(e.signal_used.light)], ['Handling forecast adjustment', cost(e.signal_used.handling)], ['Sustained gradient adjustment', cost(e.signal_used.gradient)]);
   return (
     <div className="card stack">
       <h3>Other conditions</h3>
       <dl className="small" style={{ margin: 0, display: 'grid', gap: 'var(--s-2)' }}>
         {rows.map(([k, v]) => <div key={k} className="row" style={{ justifyContent: 'space-between' }}><dt>{k}</dt><dd className="num" style={{ margin: 0 }}>{v}</dd></div>)}
       </dl>
-      <p className="small soft">All signals now contribute to the conservative forecast. Temperature is evidence-based; the other adjustments are capped kit-calibration defaults, shown here so they can be challenged and tuned.</p>
+      <p className="small soft">For whoever receives the crate. Only temperature changes the days left.</p>
     </div>
   );
 }
@@ -186,19 +194,6 @@ function Journey({ segs, results, status }: { segs: Segment[]; results: SegmentR
         </li>
       ))}
     </ol>
-  );
-}
-
-function Summary({ code, stamp }: { code: string; stamp: string }) {
-  const { data, loading } = useData<{ text: string; ai: boolean }>(`/api/lots/${code}/summary?s=${stamp}`);
-  return (
-    <div className="card stack">
-      <div className="card-head" style={{ marginBottom: 0 }}>
-        <h3>Handover note</h3>
-        {data && <span className={`chip ${data.ai ? 'cobalt' : 'plain'}`}>{data.ai ? 'Written by AI' : 'From the numbers'}</span>}
-      </div>
-      {loading && !data ? <div className="skeleton" style={{ minHeight: 80 }} /> : <p>{data?.text ?? 'Could not write a note for this lot.'}</p>}
-    </div>
   );
 }
 
@@ -238,10 +233,17 @@ function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void 
   async function run(path: string, body: unknown, done: string, dlg?: HTMLDialogElement | null) {
     setBusy(true);
     try {
-      const res = await api<any>(`/api/lots/${lot.code}/${path}`, { body });
+      const res = await api<any>(`/api/lots/${lot.code}/${path}`, { body: { ...(body as object), ...actor(role) } });
       dlg?.close();
       toast(done);
-      if (res.codes) navigate(`/lots/${res.codes[0]}`); else onChange(res);
+       if (res.codes) {
+         localStorage.setItem('lf.lastLot', res.codes[0]);
+         navigate(`/lots/${res.codes[0]}`);
+       } else {
+         // Retail dispatch keeps the current child lot as the hand-off the retailer should open.
+         if (path === 'leg2') localStorage.setItem('lf.lastLot', lot.code);
+         onChange(res);
+       }
     } catch (err) { toast((err as Error).message, true); } finally { setBusy(false); }
   }
 
@@ -253,10 +255,6 @@ function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void 
     buttons.push(<button key="split" className="btn" onClick={() => split.current?.showModal()}><Icon name="git-branch" />Split lot</button>);
     buttons.push(<button key="leg2" className="btn" onClick={() => leg2.current?.showModal()}><Icon name="truck" />Send to retailer</button>);
   }
-  if (role === 'retailer' && lot.status === 'in_transit' && v.open_segment?.leg === 'factory_retail')
-    buttons.push(<button key="recv" className="btn primary" disabled={busy} onClick={() => run('end-trip', {}, `${lot.code} received.`)}><Icon name="store-2" />Mark received</button>);
-  if (role === 'retailer' && lot.status === 'at_retail' && e.state !== 'unknown')
-    buttons.push(<span key="sell" className={`chip state-${e.state}`} style={{ minHeight: 44, padding: '0 var(--s-4)' }}>Sell within {f0(Math.floor(e.days_left_low))} days</span>);
 
   const form = (dlg: React.RefObject<HTMLDialogElement | null>, title: string, children: React.ReactNode, submit: string, onSubmit: (fd: FormData) => void) => (
     <dialog ref={dlg} aria-label={title}>

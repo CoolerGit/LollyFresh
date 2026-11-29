@@ -77,7 +77,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .main.no-tabbar { padding-bottom: calc(96px + var(--s-6)); }
 .tabbar {
   position: fixed; inset: auto 0 0 0; z-index: 20; height: var(--tabbar-h);
-  display: grid; grid-template-columns: repeat(4, 1fr); background: var(--card); border-top: var(--line);
+  display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border-top: var(--line);
   padding-bottom: env(safe-area-inset-bottom);
 }
 .tabbar a {
@@ -163,6 +163,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .seg button { border: 0; background: transparent; padding: 0 var(--s-3); min-height: 40px; cursor: pointer; font-size: var(--t-14); font-weight: 500; }
 .seg button + button { border-left: var(--line); }
 .seg button[aria-pressed='true'] { background: var(--ink); color: var(--card); }
+.seg.role button { padding: 0 var(--s-2); } /* three roles must fit a phone top bar and the 248px sidebar */
 
 .stat { padding: var(--s-4); }
 .stat .big { font: 600 var(--t-32)/1 var(--font-display); font-variant-numeric: tabular-nums; }
@@ -268,6 +269,12 @@ details.more ul { margin: 0 0 var(--s-3); padding-left: 1.1em; display: grid; ga
 .timeline .dot.done { background: var(--ink); color: var(--card); }
 .timeline .dot.now { background: var(--cobalt); color: var(--on-cobalt); }
 .timeline .dot .icon { width: 16px; height: 16px; }
+.timeline .dot.warn { background: var(--risk); color: var(--ink); }
+/* A date is longer than a number: smaller so "Mon 2 Dec" fits a phone. */
+.hero-figure .value.date { font-size: var(--t-48); line-height: 1; }
+@media (min-width: 768px) { .hero-figure .value.date { font-size: var(--t-72); } }
+.ticket .days.date { font-size: var(--t-32); line-height: 1.05; }
+.ticket .btn { justify-self: start; }
 
 /* ---------- live trip ---------- */
 .hero-figure { border: var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: var(--s-6); display: grid; gap: var(--s-3); }

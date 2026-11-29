@@ -1,7 +1,7 @@
 // Demo history so every screen has something real to show before the hardware exists.
 // All seeded readings are tagged source = 'sim' and never mixed with live telemetry.
 import type { Reading } from '../shared/types.ts';
-import { type Db, insertReadings } from './db.ts';
+import { type Db, addCustody, insertReadings } from './db.ts';
 import { resolveProfile } from './app.ts';
 
 const MIN = 60_000;
@@ -94,4 +94,28 @@ export function seedDemo(db: Db, now = Date.now()) {
     const s2 = seg(db, id, 'transit', start + 30 * 60 * MIN, start + 33 * 60 * MIN, { leg: 'factory_retail', device: 'LOLLY-09', driver: 'Siti N.' });
     insertReadings(db, s2, 'LOLLY-09', synth(start + 30 * 60 * MIN, 180, () => 14, { seed: 4, knocks: [95], rh: 89 }));
   }
+
+  // Custody trail derived from the seeded segments, so the demo lots read like real ones.
+  const lots = db.prepare('SELECT * FROM lots ORDER BY created_at').all() as any[];
+  for (const l of lots) {
+    const segs = db.prepare('SELECT * FROM segments WHERE lot_id = ? ORDER BY started_at').all(l.id) as any[];
+    if (l.parent_lot_id) {
+      const parent = lots.find((x) => x.id === l.parent_lot_id);
+      addCustody(db, l.id, l.created_at, 'created', { role: 'warehouse', name: 'Packhouse' }, `${l.quantity} ${l.unit} split from ${parent.code}, for ${l.destination}`);
+    } else {
+      const first = segs.find((x) => x.kind === 'transit');
+      addCustody(db, l.id, l.created_at, 'created', { role: 'driver', name: first?.driver_name ?? '' }, `${l.quantity} ${l.unit} loaded at ${l.origin}, sensor ${first?.device_id ?? ''}`);
+    }
+    for (const sg of segs) {
+      if (sg.kind === 'storage') addCustody(db, l.id, sg.started_at, 'stored', { role: 'warehouse', name: 'Packhouse' }, `Cold store at ${sg.assumed_temp_c} °C`);
+      if (sg.kind === 'transit' && sg.leg === 'factory_retail') addCustody(db, l.id, sg.started_at, 'dispatched', { role: 'warehouse', name: 'Packhouse' }, `To ${l.destination}, driver ${sg.driver_name}, sensor ${sg.device_id}`);
+      if (sg.kind === 'transit' && sg.ended_at) addCustody(db, l.id, sg.ended_at, sg.leg === 'factory_retail' ? 'received' : 'arrived',
+        sg.leg === 'factory_retail' ? { role: 'retailer', name: l.destination } : { role: 'driver', name: sg.driver_name ?? '' }, `At ${sg.leg === 'factory_retail' ? l.destination : 'Johor packhouse'}`);
+    }
+    if (l.status === 'split') {
+      const kids = lots.filter((x) => x.parent_lot_id === l.id);
+      addCustody(db, l.id, kids[0].created_at, 'split', { role: 'warehouse', name: 'Packhouse' }, `Into ${kids.map((k) => k.code).join(', ')}`);
+    }
+  }
+
 }

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 const WIDTHS = [390, 768, 1440];
-const setRole = async (page: Page, role: 'Driver' | 'Factory' | 'Retailer') => {
+const setRole = async (page: Page, role: 'Driver' | 'Warehouse' | 'Retailer') => {
   await page.locator('.role:visible').getByRole('button', { name: role }).click();
 };
 
@@ -48,14 +48,14 @@ test('driver creates a lot, records with the simulator, logs a knock, ends the t
 
 test('factory splits and dispatches; retailer receives and sees a sell-by', async ({ page }) => {
   await page.goto('/lots/LF-1907'); // seeded onions, already in storage
-  await setRole(page, 'Factory');
+  await setRole(page, 'Warehouse');
   await page.getByRole('button', { name: 'Split lot' }).click();
   const dlg = page.getByRole('dialog');
   await dlg.locator('#sp-d0').fill('Shop North');
   await dlg.locator('#sp-d1').fill('Shop South');
   await dlg.getByRole('button', { name: 'Split lot' }).click();
-  await expect(page.getByText(/split from/)).toBeVisible();
-  await expect(page.locator('.timeline')).toContainText('Farm to factory');
+  await expect(page.locator('.page-head').getByText(/split from/)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Journey' }).locator('.timeline')).toContainText('Farm to factory');
 
   await page.getByRole('button', { name: 'Send to retailer' }).click();
   await page.locator('#l2-dest').fill('Shop North');
@@ -65,14 +65,15 @@ test('factory splits and dispatches; retailer receives and sees a sell-by', asyn
   await expect(page.getByText(/In transit\./)).toBeVisible();
 
   await setRole(page, 'Retailer');
-  await page.getByRole('button', { name: 'Mark received' }).click();
-  await expect(page.getByText(/At retailer\./)).toBeVisible();
-  await expect(page.getByText(/Sell within \d+ days/)).toBeVisible();
+  await page.getByRole('button', { name: 'Accept delivery' }).click();
+  await expect(page.getByText(/accepted\. Sell by/)).toBeVisible();
+  await expect(page.getByText(/In store\./)).toBeVisible();
+  await expect(page.getByText('Sell by', { exact: true })).toBeVisible();
 });
 
 test('a lot code that does not exist explains itself', async ({ page }) => {
   await page.goto('/');
-  await setRole(page, 'Factory');
+  await setRole(page, 'Warehouse');
   await page.locator('#find-code').fill('9999');
   await page.getByRole('button', { name: 'Open lot' }).click();
   await expect(page.getByText('No lot with code LF-9999')).toBeVisible();
@@ -99,11 +100,59 @@ test('editing a produce profile saves it', async ({ page }) => {
   await expect(page.locator('article', { hasText: 'Potato (Folva)' })).toContainText('11.0');
 });
 
+test('driver sees only their trips and a pickup button; other pages send them home', async ({ page }) => {
+  await page.goto('/');
+  await setRole(page, 'Driver');
+  await expect(page.getByRole('heading', { name: /trips/i })).toBeVisible();
+  const nav = page.locator('nav:visible[aria-label="Main"]');
+  await expect(nav.getByRole('link')).toHaveText(['My trips', 'New pickup']);
+  await expect(page.locator('.ticket').first()).toContainText('Open live trip');
+  await page.goto('/profiles');
+  await expect(page).toHaveURL(/\/$/);
+  await page.locator('.ticket').first().click();
+  await expect(page).toHaveURL(/\/trip\/LF-/);
+});
+
+test('retailer sees incoming lots with sell-by dates, can report a problem, and never the warehouse screens', async ({ page }) => {
+  await page.goto('/');
+  await setRole(page, 'Retailer');
+  await expect(page.getByRole('heading', { name: 'Incoming produce' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'In store' }).locator('.ticket').first()).toContainText('Sell by');
+  await expect(page.getByRole('link', { name: 'Lots' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Produce' })).toHaveCount(0);
+  await page.goto('/forecasts');
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto('/lots/LF-0662A');
+  await expect(page.getByText('Sell by', { exact: true })).toBeVisible();
+  await expect(page.getByText('Temperature on the road')).toHaveCount(0);
+  await expect(page.getByText('Other conditions')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Report a problem' }).click();
+  await page.locator('#rp-note').fill('Two crates crushed');
+  await page.getByRole('button', { name: 'Record problem' }).click();
+  await expect(page.getByText('Problem recorded in the custody trail.')).toBeVisible();
+  await page.getByText('How we know').click();
+  await expect(page.locator('.timeline').getByText(/Two crates crushed/)).toBeVisible();
+});
+
+test('warehouse lot page shows the custody trail', async ({ page }) => {
+  await page.goto('/lots/LF-0662A');
+  await expect(page.getByRole('heading', { name: 'Custody trail' })).toBeVisible();
+  await expect(page.locator('.timeline').last()).toContainText('Split');
+  await expect(page.locator('.timeline').last()).toContainText('Received by retailer');
+});
+
 for (const w of WIDTHS) {
   test(`every screen at ${w}px fits without horizontal scroll`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: w === 390 ? 844 : w === 768 ? 1024 : 900 });
-    const screens: [string, string][] = [['overview', '/'], ['lots', '/lots'], ['new', '/new'], ['profiles', '/profiles'], ['detail', '/lots/LF-3315'], ['trip', '/trip/LF-2481']];
-    for (const [name, path] of screens) {
+    const screens: [string, string, string][] = [
+      ['overview', '/', 'factory'], ['lots', '/lots', 'factory'], ['new', '/new', 'factory'], ['profiles', '/profiles', 'factory'],
+      ['detail', '/lots/LF-3315', 'factory'], ['trip', '/trip/LF-2481', 'factory'],
+      ['driver-home', '/', 'driver'], ['driver-trip', '/trip/LF-2481', 'driver'],
+      ['retail-home', '/', 'retailer'], ['retail-lot', '/lots/LF-0662A', 'retailer'],
+    ];
+    await page.goto('/');
+    for (const [name, path, role] of screens) {
+      await page.evaluate((r) => localStorage.setItem('lf.role', r), role);
       await page.goto(path);
       await page.waitForLoadState('networkidle');
       await page.waitForTimeout(400);

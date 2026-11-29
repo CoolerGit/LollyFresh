@@ -3,7 +3,7 @@ import { estimate } from '../shared/engine.ts';
 import { REFERENCE_PROFILES, genericProfile, sameProduce } from '../shared/profiles.ts';
 import type { Leg, Lot, Profile, Reading, Segment } from '../shared/types.ts';
 import {
-  type Db, getLot, getLotByCode, getProfile, insertProfile, insertReadings, listProfiles, lotHistory, openSegment, updateProfile,
+  type Actor, type Db, addCustody, getLot, getLotByCode, getProfile, insertProfile, insertReadings, listProfiles, lotHistory, openSegment, updateProfile,
 } from './db.ts';
 import { aiProfile, aiSummary, llmConfigured, validateProfile } from './llm.ts';
 import { deviceStatus, ledFor, listDevices, notePackets } from './devices.ts';
@@ -56,6 +56,26 @@ export function parseReading(raw: any, now: number, fallbackTs = now): Reading {
     shock_edge: bit(raw?.shock_edge), tap_edge: bit(raw?.tap_edge), tilt_state: bit(raw?.tilt_state), stem_alarm: bit(raw?.stem_alarm),
     source: raw?.source === 'sim' ? 'sim' : 'live',
   };
+}
+
+/** Who is acting. Demo only: there is no sign-in, so this is what the person says, not proof. */
+function actorOf(body: any, fallback: Actor['role']): Actor {
+  const role = ['driver', 'warehouse', 'retailer'].includes(body?.actor_role) ? body.actor_role : fallback;
+  return { role, name: str(body?.actor_name, 'Name', 60, false) };
+}
+
+/** Custody events for a lot and its ancestors, ancestors cut off where this lot was split off. */
+function custodyOf(db: Db, lot: Lot) {
+  const rows: { at: number; kind: string; actor_role: string; actor_name: string; note: string; lot_code: string }[] = [];
+  let cur: Lot | null = lot, until = Infinity;
+  while (cur) {
+    const own = db.prepare(`SELECT at, kind, actor_role, actor_name, note FROM custody_events WHERE lot_id = ? AND at <= ? ORDER BY at, id`)
+      .all(cur.id, Number.isFinite(until) ? until : Number.MAX_SAFE_INTEGER) as any[];
+    rows.unshift(...own.map((r) => ({ ...r, lot_code: cur!.code })));
+    until = cur.created_at;
+    cur = cur.parent_lot_id ? getLot(db, cur.parent_lot_id) : null;
+  }
+  return rows;
 }
 
 // ---------- domain ----------
@@ -115,7 +135,7 @@ function lotView(db: Db, lot: Lot, now: number, withSeries: boolean) {
   const parent = lot.parent_lot_id ? getLot(db, lot.parent_lot_id) : null;
   const children = db.prepare('SELECT code, quantity, unit, destination, status FROM lots WHERE parent_lot_id = ?').all(lot.id);
   const segs = segments.map((s: Segment) => ({ ...s, readings: downsample(s.readings, 400) }));
-  return { ...base, segments: segs, parent: parent ? { code: parent.code } : null, children, recent_readings: open?.readings.slice(-20) ?? [] };
+  return { ...base, segments: segs, parent: parent ? { code: parent.code } : null, children, recent_readings: open?.readings.slice(-20) ?? [], custody: custodyOf(db, lot) };
 }
 
 const summaryCache = new Map<string, { text: string; ai: boolean }>();
@@ -198,6 +218,7 @@ route('POST', '/api/lots', async ({ db, body, now }) => {
     const res = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, initial_age_days, status, created_at)
       VALUES (?,?,?,?,?,?,?,?, 'in_transit', ?)`).run(code, profile.id!, produce, quantity, unit, origin, destination, age, now);
     startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now); // throws 409 if the sensor is busy
+    addCustody(db, Number(res.lastInsertRowid), now, 'created', { role: 'driver', name: driver }, `${quantity} ${unit} loaded at ${origin}, sensor ${device}`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLotByCode(db, code)!, now, true);
@@ -212,7 +233,7 @@ const lotOr404 = (db: Db, code: string) => {
 
 route('GET', '/api/lots/:code', ({ db, params, now }) => lotView(db, lotOr404(db, params[0]), now, true));
 
-route('POST', '/api/lots/:code/end-trip', ({ db, params, now }) => {
+route('POST', '/api/lots/:code/end-trip', ({ db, params, body, now }) => {
   const lot = lotOr404(db, params[0]);
   const seg = openSegment(db, lot.id);
   if (!seg || seg.kind !== 'transit') throw new HttpError(409, `${lot.code} is not on a trip.`);
@@ -223,9 +244,15 @@ route('POST', '/api/lots/:code/end-trip', ({ db, params, now }) => {
     : [lot.id];
   db.exec('BEGIN');
   try {
+    const retail = seg.leg === 'factory_retail';
+    const actor = actorOf(body, 'driver');
     for (const id of companionIds) {
+      const companion = getLot(db, id)!;
       endOpen(db, id, now);
-      setStatus(db, id, seg.leg === 'factory_retail' ? 'at_retail' : 'arrived');
+      setStatus(db, id, retail ? 'at_retail' : 'arrived');
+      // Shared-sensor lots can have different recipients. Their common transport ends together,
+      // but the custody record must retain each lot's own destination.
+      addCustody(db, id, now, retail ? 'received' : 'arrived', actor, `At ${companion.destination}`);
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -238,6 +265,7 @@ route('POST', '/api/lots/:code/store', ({ db, params, body, now }) => {
   const t = numIn(body.assumed_temp_c, 'Storage temperature', -5, 40)!;
   db.prepare(`INSERT INTO segments (lot_id, kind, assumed_temp_c, started_at) VALUES (?, 'storage', ?, ?)`).run(lot.id, t, now);
   setStatus(db, lot.id, 'in_storage');
+  addCustody(db, lot.id, now, 'stored', actorOf(body, 'warehouse'), `Cold store at ${t} °C`);
   return lotView(db, getLot(db, lot.id)!, now, true);
 });
 
@@ -265,8 +293,10 @@ route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
         lot.initial_age_days, open?.kind === 'storage' ? 'in_storage' : 'arrived', now);
       if (open?.kind === 'storage')
         db.prepare(`INSERT INTO segments (lot_id, kind, assumed_temp_c, started_at) VALUES (?, 'storage', ?, ?)`).run(Number(r.lastInsertRowid), open.assumed_temp_c, now);
+      addCustody(db, Number(r.lastInsertRowid), now, 'created', actorOf(body, 'warehouse'), `${p.quantity} ${lot.unit} split from ${lot.code}, for ${p.destination}`);
       return code;
     });
+    addCustody(db, lot.id, now, 'split', actorOf(body, 'warehouse'), `Into ${codes.join(', ')}`);
     db.exec('COMMIT');
     return { codes };
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -284,6 +314,7 @@ route('POST', '/api/lots/:code/leg2', ({ db, params, body, now }) => {
     startTransit(db, lot.id, 'factory_retail', device, driver, now);
     if (dest) db.prepare('UPDATE lots SET destination = ? WHERE id = ?').run(dest, lot.id);
     setStatus(db, lot.id, 'in_transit');
+    addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'warehouse'), `To ${dest || lot.destination}, driver ${driver}, sensor ${device}`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLot(db, lot.id)!, now, true);
@@ -310,10 +341,19 @@ route('POST', '/api/shipments', ({ db, body, now }) => {
       startTransit(db, lot.id, 'factory_retail', device, driver, now, true);
       if (dest) db.prepare('UPDATE lots SET destination = ? WHERE id = ?').run(dest, lot.id);
       setStatus(db, lot.id, 'in_transit');
+      addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'warehouse'),
+        `To ${dest || lot.destination}, driver ${driver}, sensor ${device}. Shared environment with ${codes.filter((c) => c !== lot.code).join(', ')}`);
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return { device_id: device, lots: lots.map((lot) => lotView(db, getLot(db, lot.id)!, now, false)) };
+});
+
+route('POST', '/api/lots/:code/report', ({ db, params, body, now }) => {
+  const lot = lotOr404(db, params[0]);
+  const note = str(body.note, 'What went wrong', 300);
+  addCustody(db, lot.id, now, 'problem', actorOf(body, 'retailer'), note);
+  return lotView(db, getLot(db, lot.id)!, now, true);
 });
 
 route('GET', '/api/lots/:code/summary', async ({ db, params, now }) => {

@@ -219,3 +219,33 @@ test('unwired light sensor reads "not wired", not a fault', async () => {
   await call('POST', '/api/readings', { device_id: 'NOLIGHT-1', stem_c: 20, air_c: 21, rh_pct: 60, shock_edge: 0, tap_edge: 0 });
   assert.equal((await call('GET', '/api/devices/NOLIGHT-1')).data.sensors.light.status, 'not_wired');
 });
+
+test('custody trail records every hand-over with who did it, and reports are appended', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 12, origin: 'Farm Z', destination: 'Hub', driver: 'Ravi', device_id: 'CUST-1' });
+  const code = c.data.lot.code;
+  await call('POST', `/api/lots/${code}/end-trip`, { actor_role: 'driver', actor_name: 'Ravi' });
+  await call('POST', `/api/lots/${code}/store`, { assumed_temp_c: 10, actor_role: 'warehouse', actor_name: 'Mei' });
+  const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 6, destination: 'Shop A' }, { quantity: 6, destination: 'Shop B' }] });
+  const child = split.data.codes[0];
+  await call('POST', `/api/lots/${child}/leg2`, { device_id: 'CUST-2', driver: 'Bo', destination: 'Shop A' });
+  await call('POST', `/api/lots/${child}/end-trip`, { actor_role: 'retailer', actor_name: 'Shop A' });
+  const bad = await call('POST', `/api/lots/${child}/report`, { note: '' });
+  assert.equal(bad.status, 400, 'a report needs a description');
+  await call('POST', `/api/lots/${child}/report`, { note: 'Two crates crushed', actor_role: 'retailer', actor_name: 'Shop A' });
+  const trail = (await call('GET', `/api/lots/${child}`)).data.custody;
+  assert.deepEqual(trail.map((e: any) => e.kind), ['created', 'arrived', 'stored', 'split', 'created', 'dispatched', 'received', 'problem']);
+  assert.equal(trail[1].actor_name, 'Ravi');
+  assert.equal(trail[2].actor_role, 'warehouse');
+  assert.equal(trail[6].actor_role, 'retailer');
+  assert.equal(trail[7].note, 'Two crates crushed');
+  // The sibling sees the shared history up to the split, not the other child's retail leg.
+  const sib = (await call('GET', `/api/lots/${split.data.codes[1]}`)).data.custody.map((e: any) => e.kind);
+  assert.deepEqual(sib, ['created', 'arrived', 'stored', 'split', 'created']);
+});
+
+test('an unknown actor role falls back to the action\'s natural role', async () => {
+  const c = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 1, origin: 'a', destination: 'b', driver: 'c', device_id: 'CUST-3' });
+  await call('POST', `/api/lots/${c.data.lot.code}/end-trip`, { actor_role: 'admin' });
+  const trail = (await call('GET', `/api/lots/${c.data.lot.code}`)).data.custody;
+  assert.equal(trail.at(-1).actor_role, 'driver');
+});

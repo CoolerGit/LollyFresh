@@ -46,6 +46,14 @@ export function openDb(file: string) {
       source TEXT NOT NULL DEFAULT 'live' CHECK (source IN ('live','sim')),
       UNIQUE (segment_id, ts)
     );
+    -- Append-only chain of custody: who did what to a lot, and when. Never updated or deleted.
+    CREATE TABLE IF NOT EXISTS custody_events (
+      id INTEGER PRIMARY KEY, lot_id INTEGER NOT NULL REFERENCES lots(id), at INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('created','arrived','stored','split','dispatched','received','problem')),
+      actor_role TEXT NOT NULL CHECK (actor_role IN ('driver','warehouse','retailer')),
+      actor_name TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS custody_lot ON custody_events(lot_id, at);
   `);
   db.exec('CREATE INDEX IF NOT EXISTS readings_device_ts ON readings(device_id, ts)');
   // Databases created before stem_alarm existed get the column added in place.
@@ -114,6 +122,13 @@ export function lotHistory(db: Db, lot: Lot): Segment[] {
     }
   }
   return out;
+}
+
+export type Actor = { role: 'driver' | 'warehouse' | 'retailer'; name: string };
+
+export function addCustody(db: Db, lotId: number, at: number, kind: string, actor: Actor, note = '') {
+  db.prepare('INSERT INTO custody_events (lot_id, at, kind, actor_role, actor_name, note) VALUES (?,?,?,?,?,?)')
+    .run(lotId, at, kind, actor.role, actor.name, note);
 }
 
 export const openSegment = (db: Db, lotId: number) =>

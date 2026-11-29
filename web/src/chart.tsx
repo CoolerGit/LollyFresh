@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HandlingEvent, Profile, Reading } from '../../shared/types.ts';
-import { lightBand, ratePerMin, rhBand } from '../../shared/engine.ts';
+import type { HandlingEvent, Reading } from '../../shared/types.ts';
 import { clock, f1 } from './lib.tsx';
 
 const L = 40, R = 12, T = 24, B = 28;
@@ -20,32 +19,29 @@ export function TempChart(props: { readings: Reading[]; events: HandlingEvent[];
   return <div ref={box}><Chart {...props} W={W} H={W < 500 ? 220 : 260} /></div>;
 }
 
-/** Conservative forecast over this leg. Hover/tap positions correspond to the same samples as the temperature chart. */
-export function QualityChart({ readings, events, profile, priorUsed = 0 }: { readings: Reading[]; events: HandlingEvent[]; profile: Profile; priorUsed?: number }) {
-  const rs = readings.filter((r) => r.stem_c !== null || r.air_c !== null);
-  if (rs.length < 2) return <p className="soft">Not enough readings to show the quality forecast yet.</p>;
-  const points: { ts: number; left: number; note: string }[] = [{ ts: rs[0].ts, left: Math.max(0, 1 - priorUsed), note: 'Start of this leg' }];
-  let used = priorUsed;
-  const crop = /potato/i.test(profile.name) ? 'potato' : /onion/i.test(profile.name) ? 'onion' : 'tomato';
-  for (let i = 0; i < rs.length - 1; i++) {
-    const a = rs[i], b = rs[i + 1], min = (b.ts - a.ts) / 60_000;
-    if (min <= 0 || min > .5) continue;
-    const t = a.stem_c ?? a.air_c!;
-    let cost = min * ratePerMin(profile, t + 1); // conservative temperature side
-    const rh = a.rh_pct === null ? 'normal' : rhBand(profile, a.rh_pct);
-    if (rh !== 'normal') cost += (crop === 'onion' ? (rh === 'high' ? .010 : .006) : crop === 'tomato' ? .005 : .003) * min / 1440;
-    if (a.photo_adc !== null && lightBand(a.photo_adc) !== 'dark') {
-      const lit = min * (lightBand(a.photo_adc) === 'bright' ? 1 : .2);
-      cost += crop === 'potato' ? lit / ((Math.max(32, Math.min(144, 144 - (t - 6) * 8)) * 60)) : (crop === 'onion' ? .0004 : .0005) * lit / 60;
-    }
-    if (a.stem_c !== null && a.air_c !== null && Math.abs(a.stem_c - a.air_c) >= 3) cost += (Math.abs(a.stem_c - a.air_c) - 3) * min * .00005;
-    if (events.some((e) => e.ts >= a.ts && e.ts < b.ts)) cost += crop === 'tomato' ? .001 : crop === 'potato' ? .0007 : .0005;
-    used += cost;
-    points.push({ ts: b.ts, left: Math.max(0, 1 - used), note: `${clock(a.ts)}–${clock(b.ts)}: ${(cost * profile.shelf_days * 24).toFixed(1)} forecast hours used` });
-  }
-  const W = 720, H = 160, x = (t: number) => 40 + (t - points[0].ts) / Math.max(1, points.at(-1)!.ts - points[0].ts) * (W - 52), y = (v: number) => 18 + (1 - v) * 112;
-  const path = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.ts).toFixed(1)},${y(p.left).toFixed(1)}`).join('');
-  return <figure className="chart" style={{ margin: 0 }}><svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Conservative quality forecast over time"><line className="grid-line" x1="40" x2={W - 12} y1={y(.5)} y2={y(.5)} /><path className="series draw" pathLength={1} d={path} />{points.map((p, i) => i % Math.max(1, Math.floor(points.length / 6)) === 0 && <circle key={p.ts} cx={x(p.ts)} cy={y(p.left)} r="3"><title>{p.note}</title></circle>)}<text className="axis" x="2" y="22">100%</text><text className="axis" x="12" y={y(.5) + 4}>50%</text><text className="axis" x="17" y="134">0%</text></svg><figcaption className="legend"><span><i style={{ background: 'var(--ink)' }} />Conservative quality window remaining during this leg</span></figcaption></figure>;
+/** Shelf-life window left during one leg, drawn from the engine's own cumulative figures,
+ *  so its last point always matches the headline number. */
+export function QualityChart({ trace, priorUsed }: { trace: [number, number][]; priorUsed: number }) {
+  if (trace.length < 2) return <p className="soft">Not enough readings to show the shelf-life window yet.</p>;
+  const t0 = trace[0][0], t1 = trace[trace.length - 1][0];
+  const left = (used: number) => Math.max(0, Math.min(1, 1 - priorUsed - used));
+  const W = 720, H = 160;
+  const x = (t: number) => 40 + ((t - t0) / Math.max(1, t1 - t0)) * (W - 52);
+  const y = (v: number) => 18 + (1 - v) * 112;
+  const d = trace.map(([t, u], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(left(u)).toFixed(1)}`).join('');
+  const start = left(0), end = left(trace[trace.length - 1][1]);
+  return (
+    <figure className="chart" style={{ margin: 0 }}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Shelf-life window left fell from ${Math.round(start * 100)}% to ${Math.round(end * 100)}% between ${clock(t0)} and ${clock(t1)}.`}>
+        <line className="grid-line" x1="40" x2={W - 12} y1={y(.5)} y2={y(.5)} />
+        <path className="series draw" pathLength={1} d={d} />
+        <text className="axis" x="2" y="22">100%</text>
+        <text className="axis" x="12" y={y(.5) + 4}>50%</text>
+        <text className="axis" x="17" y="134">0%</text>
+      </svg>
+      <figcaption className="legend"><span><i style={{ background: 'var(--ink)' }} />Window left, worst case: {Math.round(start * 100)}% at {clock(t0).slice(0, 5)}, {Math.round(end * 100)}% at {clock(t1).slice(0, 5)}</span></figcaption>
+    </figure>
+  );
 }
 
 function Chart({ readings, events, refTemp, gapMs = 30_000, label, W, H }: { readings: Reading[]; events: HandlingEvent[]; refTemp: number; gapMs?: number; label: string; W: number; H: number }) {

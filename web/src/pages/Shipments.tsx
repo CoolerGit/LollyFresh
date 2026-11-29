@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api, navigate, useData, useToast, type LotView } from '../lib.tsx';
+import { actor, api, navigate, useData, useToast, type LotView } from '../lib.tsx';
 import { Empty, ErrorCard, Field, Icon, Skeletons } from '../ui.tsx';
 
 /** Starts a retail journey for co-located lots while preserving every lot's own profile/history. */
@@ -19,7 +19,7 @@ export function Shipments() {
     if (!device.trim() || !driver.trim()) return toast('Enter the sensor ID and driver.', true);
     setBusy(true);
     try {
-      await api('/api/shipments', { body: { lot_codes: selected, device_id: device, driver, destination } });
+      await api('/api/shipments', { body: { lot_codes: selected, device_id: device, driver, destination, ...actor('factory') } });
       localStorage.setItem('lf.device', device); localStorage.setItem('lf.driver', driver); localStorage.setItem('lf.destination', destination);
       toast(`${selected.length} lots are now being tracked in one shared environment.`);
       navigate(`/lots/${selected[0]}`);

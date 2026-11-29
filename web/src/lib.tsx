@@ -15,7 +15,10 @@ export interface LotView {
   /** Other lots receiving observations from the same physical sensor right now. */
   shared_with?: string[];
   recent_readings?: Reading[];
+  custody?: CustodyEvent[];
 }
+
+export interface CustodyEvent { at: number; kind: string; actor_role: string; actor_name: string; note: string; lot_code: string }
 
 export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -82,6 +85,13 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   return <RoleCtx.Provider value={{ role, setRole }}>{children}</RoleCtx.Provider>;
 }
 export const useRole = () => useContext(RoleCtx);
+export const ROLE_LABEL: Record<Role, string> = { driver: 'Driver', factory: 'Warehouse', retailer: 'Retailer' };
+
+/** Who is acting, for the custody trail. Demo only: what this browser says, not a signed-in identity. */
+export function actor(role: Role) {
+  const name = role === 'driver' ? localStorage.getItem('lf.driver') ?? '' : '';
+  return { actor_role: role === 'factory' ? 'warehouse' : role, actor_name: name };
+}
 
 // ---------- toast ----------
 type Toast = { id: number; text: string; error?: boolean; leaving?: boolean };
@@ -116,6 +126,10 @@ export const pct = (n: number) => `${nf0.format(n * 100)}%`;
 const dtf = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const tf = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const when = (ts: number) => dtf.format(ts);
+const dayf = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+export const day = (ts: number) => dayf.format(ts);
+/** Conservative sell-by moment: now plus the low end of days left. Null with no readings. */
+export const sellBy = (e: Estimate, now = Date.now()) => (e.state === 'unknown' ? null : now + e.days_left_low * 864e5);
 export const clock = (ts: number) => tf.format(ts);
 export function duration(min: number) {
   if (min < 1) return 'under a minute';

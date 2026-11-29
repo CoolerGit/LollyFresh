@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { lightBand, rhBand } from '../../../shared/engine.ts';
 import type { Reading } from '../../../shared/types.ts';
-import { api, clock, daysText, f1, Link, navigate, STATE_LABEL, useData, useToast, LEG_LABEL, duration, when, type LotView } from '../lib.tsx';
+import { actor, api, clock, daysText, f1, Link, navigate, STATE_LABEL, useData, useRole, useToast, LEG_LABEL, duration, when, type LotView } from '../lib.tsx';
 import { bleSupported, useRelay } from '../relay.ts';
 import { ErrorCard, Icon, Skeletons } from '../ui.tsx';
 
@@ -24,6 +24,7 @@ export function LiveTrip({ code }: { code: string }) {
 function Trip({ v, reload }: { v: LotView; reload: () => void }) {
   const toast = useToast();
   const seg = v.open_segment!;
+  const { role } = useRole();
   const relay = useRelay(seg.device_id ?? 'unknown', v.profile.ref_temp_c);
   const { data: device } = useData<DeviceStatus>(seg.device_id ? `/api/devices/${encodeURIComponent(seg.device_id)}` : null, 4000);
   // The stick can post straight to the server over wifi; then the phone has nothing to relay.
@@ -47,9 +48,11 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
       relay.stop();
       const stuck = await relay.drain();
       if (stuck > 0) throw new Error(`${stuck} readings did not reach this trip (no signal, or the server could not match them). They are kept on this phone. Get signal and try again.`);
-      await api(`/api/lots/${v.lot.code}/end-trip`, { body: {} });
+      await api(`/api/lots/${v.lot.code}/end-trip`, { body: actor(role) });
+       // Lets the next demo view continue the same hand-off without searching the seeded board.
+       localStorage.setItem('lf.lastLot', v.lot.code);
       toast(`Trip ended. ${v.lot.code} is waiting at ${v.lot.destination}.`);
-      navigate(`/lots/${v.lot.code}`);
+      navigate(role === 'driver' ? '/' : `/lots/${v.lot.code}`);
     } catch (err) {
       toast((err as Error).message, true);
       setEnding(false);
@@ -64,7 +67,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <p className="small"><Link to={`/lots/${v.lot.code}`}>{v.lot.code}</Link>, {seg.leg ? LEG_LABEL[seg.leg] : 'Trip'}</p>
+          <p className="small">{role === 'driver' ? <><Link to="/">My trips</Link> / {v.lot.code}</> : <Link to={`/lots/${v.lot.code}`}>{v.lot.code}</Link>}, {seg.leg ? LEG_LABEL[seg.leg] : 'Trip'}</p>
           <h1>{v.lot.produce_name}, {v.lot.quantity} {v.lot.unit}</h1>
           <p className="soft">{v.lot.origin} → {v.lot.destination}. Started {when(seg.started_at)} by {seg.driver_name?.replace(/\.$/, '')}.</p>
         </div>
@@ -156,7 +159,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
       <dialog ref={confirm} aria-labelledby="end-h">
         <div className="stack">
           <h2 id="end-h">End this trip?</h2>
-          <p>Recording stops and {v.lot.code} is marked as arrived at {v.lot.destination}. {relay.queued > 0 && `${relay.queued} saved readings upload first.`}</p>
+          <p>Recording stops and {[v.lot.code, ...(v.shared_with ?? [])].join(', ')} {v.shared_with?.length ? 'are' : 'is'} marked as arrived at {v.lot.destination}.{v.shared_with?.length ? ' They share this sensor, so they end together.' : ''} {relay.queued > 0 && `${relay.queued} saved readings upload first.`}</p>
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button className="btn" onClick={() => confirm.current?.close()}>Keep recording</button>
             <button className="btn primary" onClick={() => { confirm.current?.close(); endTrip(); }}>End trip</button>

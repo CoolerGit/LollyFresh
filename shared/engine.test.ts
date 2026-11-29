@@ -175,15 +175,39 @@ test('Folva greening is tracked separately and never added to shelf life', () =>
   assert.equal(segmentResult(tomato, transit(lit(3000), 0, 20_000), 20_000).greening_used, null);
 });
 
-test('kit signals add visible, conservative forecast adjustments', () => {
+test('knocks, tilts and off-range humidity never change the days left', () => {
   const calm = [0, 10_000, 20_000, 30_000].map((t) => r(t, 10, { rh_pct: 92 }));
   const rough = calm.map((x, i) => ({ ...x, rh_pct: 40, shock_edge: i % 2, tap_edge: i % 2, tilt_state: i > 0 ? 1 : 0 }));
   const a = estimate(tomato, [transit(calm, 0, 30_000)], 0, 100, 30_000);
   const b = estimate(tomato, [transit(rough, 0, 30_000)], 0, 100, 30_000);
   assert.ok(b.events > 0);
-  assert.ok(b.days_left_low < a.days_left_low);
-  assert.ok(b.signal_used.humidity > 0);
-  assert.ok(b.signal_used.handling > 0);
+  close(a.days_left_low, b.days_left_low);
+  close(a.days_left_high, b.days_left_high);
+});
+
+test('constant vibration on a bumpy road does not eat into shelf life', () => {
+  const calm = Array.from({ length: 1081 }, (_, i) => r(i * 10_000, 10));
+  const bumpy = calm.map((x) => ({ ...x, shock_edge: 1 }));
+  close(estimate(tomato, [transit(calm, 0, 10_800_000)], 0, 100, 10_800_000).days_left_low,
+    estimate(tomato, [transit(bumpy, 0, 10_800_000)], 0, 100, 10_800_000).days_left_low);
+});
+
+test('bright light on Folva potatoes is reported as greening, never subtracted from shelf life', () => {
+  const potato = REFERENCE_PROFILES.find((p) => p.name.startsWith('Potato'))!;
+  const lit = (adc: number) => Array.from({ length: 361 }, (_, i) => r(i * 10_000, 20, { photo_adc: adc }));
+  const dark = estimate(potato, [transit(lit(100), 0, 3_600_000)], 0, 10, 3_600_000);
+  const bright = estimate(potato, [transit(lit(3000), 0, 3_600_000)], 0, 10, 3_600_000);
+  assert.ok(bright.greening_used! > 0);
+  close(dark.days_left_low, bright.days_left_low);
+});
+
+test('chart trace ends exactly at the segment total, gaps included', () => {
+  const rs = [...every10s(30, 20), ...every10s(30, 20, 900_000)];
+  const res = segmentResult(tomato, transit(rs, 0, 1_500_000), 1_500_000);
+  const last = res.trace[res.trace.length - 1];
+  close(last[1], res.consumed_high, 1e-12);
+  assert.ok(res.trace.length <= 240);
+  for (let i = 1; i < res.trace.length; i++) assert.ok(res.trace[i][1] >= res.trace[i - 1][1]);
 });
 
 test('dispatch-by keeps a buffer of shelf life in hand and is null without data', () => {

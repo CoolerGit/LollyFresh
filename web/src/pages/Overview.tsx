@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, navigate, useData, useRole, when, type LotView } from '../lib.tsx';
+import { Link, navigate, useData, when, type LotView } from '../lib.tsx';
 import { Empty, ErrorCard, Icon, LotTicket, Skeletons } from '../ui.tsx';
 
 export function FindLot({ compact = false }: { compact?: boolean }) {
@@ -22,12 +22,13 @@ export function FindLot({ compact = false }: { compact?: boolean }) {
 }
 
 export function Overview() {
-  const { role } = useRole();
   const { data, error, loading, reload } = useData<LotView[]>('/api/lots', 10_000);
 
   if (error && !data) return <ErrorCard message={error} onRetry={reload} />;
 
   const lots = (data ?? []).filter((v) => v.lot.status !== 'split');
+  const lastCode = localStorage.getItem('lf.lastLot');
+  const handoff = lastCode ? lots.find((v) => v.lot.code === lastCode) : undefined;
   const board = [...lots].sort((a, b) => rank(a) - rank(b));
   const atRisk = lots.filter((v) => v.estimate.state === 'risk');
   const noData = lots.filter((v) => v.estimate.state === 'unknown').length;
@@ -35,12 +36,14 @@ export function Overview() {
   const events = lots
     .flatMap((v) => v.recent_events.map((e) => ({ ...e, code: v.lot.code, produce: v.lot.produce_name })))
     .sort((a, b) => b.ts - a.ts).slice(0, 6);
+  // One line per lot: at risk, then overdue sensor, then the latest knock or tilt. ts 0 means "now".
+  const seen = new Set<string>();
   const attention = [
-    ...atRisk.map((v) => ({ code: v.lot.code, text: `${v.lot.produce_name} is at risk: ${v.estimate.days_left_low.toFixed(1)} conservative days left.`, ts: v.estimate.dispatch_by_ts ?? Date.now(), icon: 'warning' as const })),
+    ...atRisk.map((v) => ({ code: v.lot.code, text: `${v.lot.produce_name} is at risk: ${v.estimate.days_left_low.toFixed(1)} conservative days left.`, ts: 0, icon: 'warning' as const })),
     ...lots.filter((v) => v.lot.status === 'in_transit' && (!v.last_reading || Date.now() - v.last_reading.ts > 60_000))
       .map((v) => ({ code: v.lot.code, text: 'Live sensor data is overdue. Check the stick, hotspot and power.', ts: v.last_reading?.ts ?? 0, icon: 'heartbeat' as const })),
     ...events.map((e) => ({ code: e.code, text: `${e.kind === 'tilt' ? 'Tilt' : 'Handling event'} detected for ${e.produce}.`, ts: e.ts, icon: e.kind === 'tilt' ? 'rotate-x' as const : 'flash' as const })),
-  ].sort((a, b) => b.ts - a.ts).slice(0, 6);
+  ].filter((a) => !seen.has(a.code) && seen.add(a.code)).slice(0, 6);
 
   return (
     <div className="stack-lg">
@@ -49,13 +52,17 @@ export function Overview() {
           <h1>Today's crates</h1>
           <p className="soft">Shelf life left in every lot on the road, in storage and at the shelf, worst first.</p>
         </div>
-        {role === 'driver'
-          ? <Link className="btn primary" to="/new"><Icon name="add" />New lot</Link>
-          : <FindLot compact />}
+        <FindLot compact />
       </div>
 
       {loading && !data ? <Skeletons n={3} /> : (
         <>
+          {handoff && ['arrived', 'in_storage'].includes(handoff.lot.status) && (
+            <section className="card quiet row" aria-label="Continue latest hand-off" style={{ justifyContent: 'space-between' }}>
+              <span><strong>Continue latest hand-off:</strong> {handoff.lot.code} has arrived at the warehouse.</span>
+              <Link className="btn small" to={`/lots/${handoff.lot.code}`}>Receive or split lot</Link>
+            </section>
+          )}
           <section className="grid grid-12" aria-label="Summary">
             <div className={`card span-5 ${atRisk.length ? 'state-risk' : 'state-fresh'}`} style={{ boxShadow: 'var(--shadow-lg)' }}>
               <div className="row" style={{ justifyContent: 'space-between' }}>
