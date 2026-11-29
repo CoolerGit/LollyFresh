@@ -42,6 +42,8 @@ export interface Segment {
   device_id: string | null;
   driver_name: string | null;
   assumed_temp_c: number | null;
+  /** True when this lot shares a physical sensor with other co-located lots. */
+  shared_sensor?: boolean | number;
   started_at: number;
   ended_at: number | null;
   readings: Reading[];
@@ -91,6 +93,8 @@ export interface SegmentResult {
   gradient_min: number;
   /** Folva potatoes only: share of the study's greening benchmark used. Never added to shelf life. */
   greening_used: number | null;
+  /** Transparent, calibration-needed quality costs from non-temperature kit signals. */
+  signal_used: { humidity: number; light: number; handling: number; gradient: number };
   events: HandlingEvent[];
 }
 
@@ -111,6 +115,7 @@ export interface Estimate {
   events: number;
   gradient_min: number;
   greening_used: number | null;
+  signal_used: { humidity: number; light: number; handling: number; gradient: number };
   /** A conservative operational date, never a food-safety or expiry date. */
   dispatch_by_ts: number | null;
   segments: SegmentResult[];

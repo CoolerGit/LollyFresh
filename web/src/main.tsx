@@ -10,6 +10,8 @@ import { NewLot } from './pages/NewLot.tsx';
 import { LiveTrip } from './pages/LiveTrip.tsx';
 import { LotDetail } from './pages/LotDetail.tsx';
 import { Profiles } from './pages/Profiles.tsx';
+import { Forecasts } from './pages/Forecasts.tsx';
+import { Shipments } from './pages/Shipments.tsx';
 import { startBackgroundUpload } from './relay.ts';
 
 const NAV: { to: string; label: string; icon: IconName }[] = [
@@ -17,11 +19,12 @@ const NAV: { to: string; label: string; icon: IconName }[] = [
   { to: '/lots', label: 'Lots', icon: 'list-check' },
   { to: '/new', label: 'New lot', icon: 'add' },
   { to: '/profiles', label: 'Produce', icon: 'leaf' },
+  { to: '/forecasts', label: 'Forecasts', icon: 'heartbeat' },
 ];
 
 function RoleSwitch() {
   const { role, setRole } = useRole();
-  const roles: [Role, string][] = [['driver', 'Driver'], ['factory', 'Factory'], ['retailer', 'Retailer']];
+  const roles: [Role, string][] = [['driver', 'Driver'], ['factory', 'Inventory manager'], ['retailer', 'Retailer']];
   return (
     <div className="seg role" role="group" aria-label="Viewing as">
       {roles.map(([r, l]) => <button key={r} aria-pressed={role === r} onClick={() => setRole(r)}>{l}</button>)}
@@ -36,6 +39,8 @@ function route(path: string) {
   if (p === '/lots') return { el: <Lots />, nav: '/lots' };
   if (p === '/new') return { el: <NewLot />, nav: '/new' };
   if (p === '/profiles') return { el: <Profiles />, nav: '/profiles' };
+  if (p === '/forecasts') return { el: <Forecasts />, nav: '/forecasts' };
+  if (p === '/shipments') return { el: <Shipments />, nav: '/forecasts' };
   if ((m = p.match(/^\/trip\/([\w-]+)$/))) return { el: <LiveTrip code={m[1]} />, nav: '/new', trip: true };
   if ((m = p.match(/^\/lots\/([\w-]+)$/))) return { el: <LotDetail code={m[1]} />, nav: '/lots' };
   return {

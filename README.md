@@ -43,13 +43,14 @@ Model output is validated and clamped to plausible ranges before it is saved. Wi
 - Each produce has a profile: ideal temperature, shelf life at that temperature, Q10, chilling threshold, humidity range.
 - Every interval between readings spends `minutes / (shelf_days × 1440) × Q10^((T − T_ideal)/10)` of shelf life, using the stem probe (HW-503, near the produce). Below the chilling threshold colder buys nothing, and the minutes are flagged.
 - The range comes from sensor accuracy (±1 °C for the stem probe) and from gaps: anything over 30 s without a reading is unknown time, spread between ideal and last-known temperature.
-- The head's DHT11 reads crate air beside the ESP32, which runs warm. It is used for temperature only when the stem reading is missing (at its ±2 °C accuracy). A gap of 3 °C or more between air and stem, held for 2 minutes, is flagged for the receiver to check airflow; it never changes the days.
+- The head's DHT11 reads crate air beside the ESP32, which runs warm. It is used for temperature only when the stem reading is missing (at its ±2 °C accuracy). A gap of 3 °C or more between air and stem, held for 2 minutes, adds a small, capped airflow-risk reserve and is shown to the receiver.
 - Storage at the factory is counted at the temperature the factory enters and labelled as assumed.
 - Likely unsellable = share of items past their own shelf life, assuming ±20% item-to-item spread (normal distribution).
-- Knocks, tilts, humidity and light are logged and shown under "Other conditions". They never change the days, because a switch cannot tell drop height or bruising and the brief gives no calibrated humidity or light factor.
+- Humidity outside the profile band, bright/dim light, knocks, sustained tilts and a sustained air/stem gradient add small, visible, capped quality reserves to the conservative forecast. They are kit-calibration defaults—not food-safety facts—and must be tuned against real product trials. The raw shock/tap modules report occurrence, not impact strength.
 - Folva potatoes also get a separate greening figure: bright minutes against the study's lit-hour benchmark (32 h at 20 °C, 144 h at 6 °C, interpolated between). It is reported on its own, never added to shelf life.
 - Dispatch-by date: days left (low estimate) minus a buffer of 10% of the shelf life, clamped to 0.5 to 3 days. An operational date, not a food-safety date.
 - Split lots inherit their parent's history up to the split, once.
+- A factory can start a **Shared-sensor shipment** from the Forecasts tab: select 2–20 co-located existing lots and one sensor. Every reading is retained against every selected lot, while each lot keeps its own crop profile, history and forecast. The app labels this as a shared-environment estimate. End the trip from any participating lot to end the shared journey for all of them.
 
 ## Firmware
 
@@ -92,7 +93,7 @@ Send `null` (or leave a field out) when a sensor gives no valid value. Never sen
 
 Send `age_ms` with every reading (the firmware does). Use `ts` only if the ESP32 has the real time from NTP. With neither, the server stamps each reading on arrival, which is wrong for a buffered backlog.
 
-The response is `{"accepted":1,"duplicates":0,"outside_trip":0,"outside_ts":[],"led":"green"}`. Readings only count when a trip is open for that `device_id`: the driver creates the lot with the same sensor ID first. Readings outside any trip are reported in `outside_trip`, not stored.
+The response is `{"accepted":1,"duplicates":0,"outside_trip":0,"outside_ts":[],"shared_to_lots":0,"led":"green"}`. Readings only count when a trip is open for that `device_id`: the driver creates the lot with the same sensor ID first. For a shared-sensor shipment, one upload is copied to each selected co-located lot and `shared_to_lots` reports the additional lot assignments. Readings outside any trip are reported in `outside_trip`, not stored.
 
 ### Over Bluetooth LE (through the driver's phone)
 

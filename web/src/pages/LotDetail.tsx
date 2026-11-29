@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { Estimate, Segment, SegmentResult } from '../../../shared/types.ts';
 import { onionMassLossRate, studyFor, tomatoFirmnessRate } from '../../../shared/studies.ts';
 import { api, daysText, duration, f0, f1, Link, LEG_LABEL, navigate, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
-import { TempChart } from '../chart.tsx';
+import { QualityChart, TempChart } from '../chart.tsx';
 import { ErrorCard, Field, Icon, Skeletons } from '../ui.tsx';
 import { ProfileCard } from './Profiles.tsx';
 
@@ -31,6 +31,7 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
         </div>
         <Actions v={v} onChange={onChange} />
       </div>
+      {v.shared_with?.length ? <div className="card quiet"><strong>Shared-sensor shipment.</strong> This lot is using the same crate-environment readings as {v.shared_with.join(', ')}. Its freshness forecast is still calculated with this lot’s own produce profile.</div> : null}
 
       <section className="grid grid-12" aria-label="Estimate">
         <div className={`hero-figure hero-enter span-5 state-${e.state}`}>
@@ -76,6 +77,7 @@ function Detail({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }
           {shownResult?.temp && (
             <p className="small soft num">Near the produce: {f1(shownResult.temp.min)} to {f1(shownResult.temp.max)} °C, mean {f1(shownResult.temp.mean)} °C. Ideal is {profile.ref_temp_c} °C.</p>
           )}
+          {shown && shownResult && <><h3>Conservative quality forecast</h3><QualityChart readings={shown.readings} events={shownResult.events} profile={profile} priorUsed={Math.max(0, e.consumed_high - shownResult.consumed_high)} /><p className="small soft">Each point is calculated from the timestamped sensor interval. Tap a point for its forecast quality-hours used.</p></>}
         </div>
         <aside className="card span-4 stack" aria-labelledby="journey-h">
           <h2 id="journey-h">Journey</h2>
@@ -149,13 +151,15 @@ function Conditions({ e }: { e: Estimate }) {
     const g = Math.min(1, e.greening_used);
     rows.push(['Folva greening benchmark used', g > 0 && g < 0.1 ? `${(g * 100).toFixed(1)}%` : pct(g)]);
   }
+  const cost = (v: number) => `${(v * 100).toFixed(v > 0 && v < .001 ? 2 : 1)}% (${(v * 24).toFixed(1)} quality-hours per configured shelf-life day)`;
+  rows.push(['Humidity forecast adjustment', cost(e.signal_used.humidity)], ['Light forecast adjustment', cost(e.signal_used.light)], ['Handling forecast adjustment', cost(e.signal_used.handling)], ['Sustained gradient adjustment', cost(e.signal_used.gradient)]);
   return (
     <div className="card stack">
       <h3>Other conditions</h3>
       <dl className="small" style={{ margin: 0, display: 'grid', gap: 'var(--s-2)' }}>
         {rows.map(([k, v]) => <div key={k} className="row" style={{ justifyContent: 'space-between' }}><dt>{k}</dt><dd className="num" style={{ margin: 0 }}>{v}</dd></div>)}
       </dl>
-      <p className="small soft">For whoever receives the crate. Only temperature changes the days left.</p>
+      <p className="small soft">All signals now contribute to the conservative forecast. Temperature is evidence-based; the other adjustments are capped kit-calibration defaults, shown here so they can be challenged and tuned.</p>
     </div>
   );
 }

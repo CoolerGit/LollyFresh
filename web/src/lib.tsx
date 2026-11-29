@@ -12,6 +12,8 @@ export interface LotView {
   segments?: Segment[];
   parent?: { code: string } | null;
   children?: { code: string; quantity: number; unit: string; destination: string; status: string }[];
+  /** Other lots receiving observations from the same physical sensor right now. */
+  shared_with?: string[];
   recent_readings?: Reading[];
 }
 

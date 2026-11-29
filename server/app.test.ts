@@ -65,6 +65,28 @@ test('validation errors name the field', async () => {
   assert.equal((await call('GET', '/api/lots/LF-0000')).status, 404);
 });
 
+test('a shared-sensor shipment fans one environmental stream to separate lot forecasts', async () => {
+  const makeFactoryLot = async (produce: string, device: string) => {
+    const created = await call('POST', '/api/lots', { produce, quantity: 10, origin: 'Farm', destination: 'Hub', driver: 'Sam', device_id: device });
+    assert.equal(created.status, 200);
+    const code = created.data.lot.code;
+    assert.equal((await call('POST', `/api/lots/${code}/end-trip`)).status, 200);
+    assert.equal((await call('POST', `/api/lots/${code}/store`, { assumed_temp_c: 8 })).status, 200);
+    return code as string;
+  };
+  const tomato = await makeFactoryLot('Tomatoes', 'SHIP-A');
+  const onion = await makeFactoryLot('Onions', 'SHIP-B');
+  const shipment = await call('POST', '/api/shipments', { lot_codes: [tomato, onion], device_id: 'SHIP-SHARED', driver: 'Sam', destination: 'Shop' });
+  assert.equal(shipment.status, 200);
+  const reading = await call('POST', '/api/readings', { device_id: 'SHIP-SHARED', stem_c: 18, air_c: 19, rh_pct: 70 });
+  assert.equal(reading.data.accepted, 2, 'the one device reading is retained for each associated lot');
+  assert.equal(reading.data.shared_to_lots, 1);
+  const tomatoView = await call('GET', `/api/lots/${tomato}`);
+  assert.deepEqual(tomatoView.data.shared_with, [onion]);
+  await call('POST', `/api/lots/${onion}/end-trip`);
+  assert.equal((await call('GET', `/api/lots/${tomato}`)).data.lot.status, 'at_retail', 'ending a shared journey closes its companion lots');
+});
+
 test('any produce gets a profile: the study crops are references, others fall back safely without an LLM', async () => {
   const durian = await call('POST', '/api/profiles/resolve', { name: 'Durian', create: true });
   assert.equal(durian.status, 200);

@@ -52,13 +52,13 @@ function lastSeen(db: Db, device: string): Seen | undefined {
 
 function openTrip(db: Db, device: string) {
   return db.prepare(`SELECT s.leg, s.started_at, l.code FROM segments s JOIN lots l ON l.id = s.lot_id
-    WHERE s.device_id = ? AND s.kind = 'transit' AND s.ended_at IS NULL`).get(device) as { leg: string; started_at: number; code: string } | undefined;
+    WHERE s.device_id = ? AND s.kind = 'transit' AND s.ended_at IS NULL ORDER BY s.started_at, l.code`).all(device) as { leg: string; started_at: number; code: string }[];
 }
 
 /** LED rule from the hardware brief: green recording, amber event flagged, red sensor fault.
  *  Off when no trip is open. Green never means the food is safe. */
 export function ledFor(db: Db, device: string, now: number): Led {
-  if (!openTrip(db, device)) return 'off';
+  if (!openTrip(db, device).length) return 'off';
   const s = lastSeen(db, device);
   if (!s || now - s.at > STALE_MS) return 'red';
   if (s.reading.stem_c === null && s.reading.air_c === null) return 'red';
@@ -74,7 +74,8 @@ const optional = (s: Seen | undefined, field: string): Status =>
 
 export function deviceStatus(db: Db, device: string, now: number) {
   const s = lastSeen(db, device);
-  const trip = openTrip(db, device);
+  const trips = openTrip(db, device);
+  const trip = trips[0];
   const r = s?.reading ?? null;
   const edge = (t: number | null | undefined): Status => (!s ? 'not_seen' : t ? 'ok' : 'waiting');
   return {
@@ -83,6 +84,7 @@ export function deviceStatus(db: Db, device: string, now: number) {
     seconds_since_last_packet: s ? Math.round((now - s.at) / 1000) : null,
     recording: !!trip,
     lot_code: trip?.code ?? null,
+    lot_codes: trips.map((t) => t.code),
     leg: trip?.leg ?? null,
     led: ledFor(db, device, now),
     sensors: {

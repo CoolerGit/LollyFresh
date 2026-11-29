@@ -35,6 +35,12 @@ export function Overview() {
   const events = lots
     .flatMap((v) => v.recent_events.map((e) => ({ ...e, code: v.lot.code, produce: v.lot.produce_name })))
     .sort((a, b) => b.ts - a.ts).slice(0, 6);
+  const attention = [
+    ...atRisk.map((v) => ({ code: v.lot.code, text: `${v.lot.produce_name} is at risk: ${v.estimate.days_left_low.toFixed(1)} conservative days left.`, ts: v.estimate.dispatch_by_ts ?? Date.now(), icon: 'warning' as const })),
+    ...lots.filter((v) => v.lot.status === 'in_transit' && (!v.last_reading || Date.now() - v.last_reading.ts > 60_000))
+      .map((v) => ({ code: v.lot.code, text: 'Live sensor data is overdue. Check the stick, hotspot and power.', ts: v.last_reading?.ts ?? 0, icon: 'heartbeat' as const })),
+    ...events.map((e) => ({ code: e.code, text: `${e.kind === 'tilt' ? 'Tilt' : 'Handling event'} detected for ${e.produce}.`, ts: e.ts, icon: e.kind === 'tilt' ? 'rotate-x' as const : 'flash' as const })),
+  ].sort((a, b) => b.ts - a.ts).slice(0, 6);
 
   return (
     <div className="stack-lg">
@@ -80,17 +86,17 @@ export function Overview() {
                 : <div className="grid grid-2">{board.map((v, i) => <LotTicket key={v.lot.id} v={v} index={i} />)}</div>}
             </div>
             <aside className="span-4 stack" aria-labelledby="events-h">
-              <h2 id="events-h">Recent knocks and tilts</h2>
-              {events.length === 0 ? <p className="soft">No handling events logged.</p> : (
+              <div className="row" style={{ justifyContent: 'space-between' }}><h2 id="events-h">Attention needed</h2><Link className="small" to="/forecasts">Forecasts</Link></div>
+              {attention.length === 0 ? <p className="soft">No active alerts. The board refreshes while this page is open.</p> : (
                 <ul className="feed">
-                  {events.map((e) => (
-                    <li key={`${e.code}-${e.ts}-${e.kind}`}>
-                      <span className="badge"><Icon name={e.kind === 'tilt' ? 'rotate-x' : 'flash'} /></span>
+                  {attention.map((a, i) => (
+                    <li key={`${a.code}-${a.ts}-${i}`}>
+                      <span className="badge"><Icon name={a.icon} /></span>
                       <span>
-                        <Link to={`/lots/${e.code}`}><strong>{e.produce}</strong></Link>
-                        <span className="small soft"> {e.kind === 'tilt' ? `tipped for ${e.duration_s} s` : `knock (${e.triggers.join(' + ')})`}</span>
+                        <Link to={`/lots/${a.code}`}><strong>{a.code}</strong></Link>
+                        <span className="small soft"> {a.text}</span>
                       </span>
-                      <span className="tiny soft num">{when(e.ts)}</span>
+                      <span className="tiny soft num">{a.ts ? when(a.ts) : 'now'}</span>
                     </li>
                   ))}
                 </ul>

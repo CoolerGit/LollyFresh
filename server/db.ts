@@ -33,6 +33,7 @@ export function openDb(file: string) {
       kind TEXT NOT NULL CHECK (kind IN ('transit','storage')),
       leg TEXT CHECK (leg IN ('farm_factory','factory_retail')),
       device_id TEXT, driver_name TEXT, assumed_temp_c REAL,
+      shared_sensor INTEGER NOT NULL DEFAULT 0,
       started_at INTEGER NOT NULL, ended_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS seg_device_open ON segments(device_id) WHERE ended_at IS NULL;
@@ -50,6 +51,10 @@ export function openDb(file: string) {
   // Databases created before stem_alarm existed get the column added in place.
   const cols = db.prepare('PRAGMA table_info(readings)').all() as { name: string }[];
   if (!cols.some((c) => c.name === 'stem_alarm')) db.exec('ALTER TABLE readings ADD COLUMN stem_alarm INTEGER NOT NULL DEFAULT 0');
+  const segmentCols = db.prepare('PRAGMA table_info(segments)').all() as { name: string }[];
+  // A shared sensor is deliberately explicit: readings can then be fanned out to every
+  // lot travelling beside that sensor without changing the normal one-lot workflow.
+  if (!segmentCols.some((c) => c.name === 'shared_sensor')) db.exec('ALTER TABLE segments ADD COLUMN shared_sensor INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 

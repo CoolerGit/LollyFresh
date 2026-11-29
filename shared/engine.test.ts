@@ -175,14 +175,15 @@ test('Folva greening is tracked separately and never added to shelf life', () =>
   assert.equal(segmentResult(tomato, transit(lit(3000), 0, 20_000), 20_000).greening_used, null);
 });
 
-test('knocks, tilts and off-range humidity never change the days left', () => {
+test('kit signals add visible, conservative forecast adjustments', () => {
   const calm = [0, 10_000, 20_000, 30_000].map((t) => r(t, 10, { rh_pct: 92 }));
   const rough = calm.map((x, i) => ({ ...x, rh_pct: 40, shock_edge: i % 2, tap_edge: i % 2, tilt_state: i > 0 ? 1 : 0 }));
   const a = estimate(tomato, [transit(calm, 0, 30_000)], 0, 100, 30_000);
   const b = estimate(tomato, [transit(rough, 0, 30_000)], 0, 100, 30_000);
   assert.ok(b.events > 0);
-  close(a.days_left_low, b.days_left_low);
-  close(a.days_left_high, b.days_left_high);
+  assert.ok(b.days_left_low < a.days_left_low);
+  assert.ok(b.signal_used.humidity > 0);
+  assert.ok(b.signal_used.handling > 0);
 });
 
 test('dispatch-by keeps a buffer of shelf life in hand and is null without data', () => {

@@ -83,11 +83,11 @@ function newCode(db: Db): string {
 const deviceBusy = (db: Db, deviceId: string) =>
   db.prepare(`SELECT l.code FROM segments s JOIN lots l ON l.id = s.lot_id WHERE s.device_id = ? AND s.ended_at IS NULL AND s.kind = 'transit'`).get(deviceId) as { code: string } | undefined;
 
-function startTransit(db: Db, lotId: number, leg: Leg, deviceId: string, driver: string, at: number) {
+function startTransit(db: Db, lotId: number, leg: Leg, deviceId: string, driver: string, at: number, shared = false) {
   const busy = deviceBusy(db, deviceId);
-  if (busy) throw new HttpError(409, `Crate sensor ${deviceId} is already recording lot ${busy.code}. End that trip first.`);
-  db.prepare(`INSERT INTO segments (lot_id, kind, leg, device_id, driver_name, started_at) VALUES (?, 'transit', ?, ?, ?, ?)`)
-    .run(lotId, leg, deviceId, driver, at);
+  if (busy && !shared) throw new HttpError(409, `Crate sensor ${deviceId} is already recording lot ${busy.code}. End that trip first, or create a shared-sensor shipment.`);
+  db.prepare(`INSERT INTO segments (lot_id, kind, leg, device_id, driver_name, shared_sensor, started_at) VALUES (?, 'transit', ?, ?, ?, ?, ?)`)
+    .run(lotId, leg, deviceId, driver, shared ? 1 : 0, at);
 }
 
 const endOpen = (db: Db, lotId: number, at: number) =>
@@ -107,7 +107,10 @@ function lotView(db: Db, lot: Lot, now: number, withSeries: boolean) {
   const open = segments.find((s) => s.ended_at === null && s.kind === 'transit' && s.lot_id === lot.id);
   const lastReading = open?.readings.at(-1) ?? null;
   const recentEvents = est.segments.flatMap((s) => s.events).slice(-5);
-  const base = { lot, profile, estimate: est, open_segment: open ? { ...open, readings: undefined } : null, last_reading: lastReading, recent_events: recentEvents };
+  const sharedWith = open?.device_id
+    ? db.prepare(`SELECT l.code FROM segments s JOIN lots l ON l.id = s.lot_id WHERE s.device_id = ? AND s.kind = 'transit' AND s.ended_at IS NULL AND s.id <> ? ORDER BY l.code`).all(open.device_id, open.id).map((x: any) => x.code as string)
+    : [];
+  const base = { lot, profile, estimate: est, open_segment: open ? { ...open, readings: undefined } : null, shared_with: sharedWith, last_reading: lastReading, recent_events: recentEvents };
   if (!withSeries) return { ...base, estimate: { ...est, segments: undefined } };
   const parent = lot.parent_lot_id ? getLot(db, lot.parent_lot_id) : null;
   const children = db.prepare('SELECT code, quantity, unit, destination, status FROM lots WHERE parent_lot_id = ?').all(lot.id);
@@ -213,8 +216,19 @@ route('POST', '/api/lots/:code/end-trip', ({ db, params, now }) => {
   const lot = lotOr404(db, params[0]);
   const seg = openSegment(db, lot.id);
   if (!seg || seg.kind !== 'transit') throw new HttpError(409, `${lot.code} is not on a trip.`);
-  endOpen(db, lot.id, now);
-  setStatus(db, lot.id, seg.leg === 'factory_retail' ? 'at_retail' : 'arrived');
+  // Shared shipments are one physical journey. Ending it from any of its lot pages closes
+  // every co-located lot at the same timestamp, so their histories stay aligned.
+  const companionIds = seg.device_id
+    ? (db.prepare(`SELECT lot_id FROM segments WHERE device_id = ? AND kind = 'transit' AND started_at = ? AND ended_at IS NULL`).all(seg.device_id, seg.started_at) as { lot_id: number }[]).map((x) => x.lot_id)
+    : [lot.id];
+  db.exec('BEGIN');
+  try {
+    for (const id of companionIds) {
+      endOpen(db, id, now);
+      setStatus(db, id, seg.leg === 'factory_retail' ? 'at_retail' : 'arrived');
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLot(db, lot.id)!, now, true);
 });
 
@@ -275,6 +289,33 @@ route('POST', '/api/lots/:code/leg2', ({ db, params, body, now }) => {
   return lotView(db, getLot(db, lot.id)!, now, true);
 });
 
+/** Starts several existing factory lots together under one physical sensor.  The sensor is
+ * measuring their shared environment, so each lot keeps its own crop profile and estimate. */
+route('POST', '/api/shipments', ({ db, body, now }) => {
+  const codes: string[] = Array.isArray(body.lot_codes)
+    ? [...new Set<string>((body.lot_codes as unknown[]).map((v) => str(v, 'Lot code', 20).toUpperCase()))]
+    : [];
+  if (codes.length < 2 || codes.length > 20) throw bad('Choose 2 to 20 existing lots for a shared-sensor shipment.');
+  const device = str(body.device_id, 'Crate sensor ID', 40);
+  const driver = str(body.driver, 'Driver', 60);
+  const dest = str(body.destination, 'Destination', 80, false);
+  const lots = codes.map((code) => lotOr404(db, code));
+  for (const lot of lots) if (!['arrived', 'in_storage'].includes(lot.status))
+    throw new HttpError(409, `${lot.code} must be at the factory before it can join this shipment.`);
+  if (deviceBusy(db, device)) throw new HttpError(409, `Crate sensor ${device} is already on another live trip. End it before starting this shared shipment.`);
+  db.exec('BEGIN');
+  try {
+    for (const lot of lots) {
+      endOpen(db, lot.id, now); // closes an open storage segment, if present
+      startTransit(db, lot.id, 'factory_retail', device, driver, now, true);
+      if (dest) db.prepare('UPDATE lots SET destination = ? WHERE id = ?').run(dest, lot.id);
+      setStatus(db, lot.id, 'in_transit');
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return { device_id: device, lots: lots.map((lot) => lotView(db, getLot(db, lot.id)!, now, false)) };
+});
+
 route('GET', '/api/lots/:code/summary', async ({ db, params, now }) => {
   const lot = lotOr404(db, params[0]);
   const profile = getProfile(db, lot.profile_id)!;
@@ -303,16 +344,20 @@ route('POST', '/api/readings', ({ db, body, now }) => {
   const segs = db.prepare(`SELECT id, started_at, ended_at FROM segments WHERE device_id = ? AND kind = 'transit' ORDER BY started_at DESC`).all(device) as { id: number; started_at: number; ended_at: number | null }[];
   const bySeg = new Map<number, Reading[]>();
   let outside = 0;
+  let assignments = 0;
   const outsideTs: number[] = [];
   for (const r of readings) {
-    const s = segs.find((x) => r.ts >= x.started_at && (x.ended_at === null || r.ts <= x.ended_at));
-    if (!s) { outside++; outsideTs.push(r.ts); continue; }
-    bySeg.set(s.id, [...(bySeg.get(s.id) ?? []), r]);
+    const matches = segs.filter((x) => r.ts >= x.started_at && (x.ended_at === null || r.ts <= x.ended_at));
+    if (!matches.length) { outside++; outsideTs.push(r.ts); continue; }
+    for (const s of matches) {
+      assignments++;
+      bySeg.set(s.id, [...(bySeg.get(s.id) ?? []), r]);
+    }
   }
   let accepted = 0;
   for (const [id, rs] of bySeg) accepted += insertReadings(db, id, device, rs);
   // led tells the ESP32 which colour to show on the HW-479, so it needs no second request.
-  return { accepted, duplicates: readings.length - outside - accepted, outside_trip: outside, outside_ts: outsideTs, led: ledFor(db, device, now) };
+  return { accepted, duplicates: assignments - accepted, outside_trip: outside, outside_ts: outsideTs, shared_to_lots: Math.max(0, assignments - readings.length + outside), led: ledFor(db, device, now) };
 });
 
 // Hardware bring-up and the LED: every module's last value and status, with or without a trip.
