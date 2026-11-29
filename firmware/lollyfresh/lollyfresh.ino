@@ -25,16 +25,16 @@ const char* DEVICE_ID = "LOLLY-01";
 
 // ---------- pins (change as you wire; -1 = not connected) ----------
 // Analog sensors must be on ADC1 pins (GPIO 1 to 10 on the ESP32-S3): ADC2 stops working with wifi on.
-const int PIN_STEM_AO = 4;   // HW-503 thermistor analog out. Bottom of the stick, near the produce.
+const int PIN_STEM_AO = -1;   // HW-503 thermistor analog out. Bottom of the stick, near the produce.
 const int PIN_STEM_DO = -1;  // HW-503 digital out (threshold set on its potentiometer). Optional.
-const int PIN_DHT = 5;       // HW-507 DHT11 signal. Top of the stick: crate air temperature and humidity.
-const int PIN_LIGHT = -1;    // HW-486 photoresistor signal (analog, ADC1 pin).
-const int PIN_SHOCK = 7;     // HW-513 shock switch signal.
-const int PIN_TAP = 8;       // HW-500 tap switch signal.
-const int PIN_TILT = -1;     // HW-505 mercury tilt switch signal.
-const int PIN_LED_R = -1;    // HW-479 RGB LED pins.
-const int PIN_LED_G = -1;
-const int PIN_LED_B = -1;
+const int PIN_DHT = 15;       // HW-507 DHT11 signal. Top of the stick: crate air temperature and humidity.
+const int PIN_LIGHT = 8;    // HW-486 photoresistor signal (analog, ADC1 pin).
+const int PIN_SHOCK = 16;     // HW-513 shock switch signal.
+const int PIN_TAP = 17;       // HW-500 tap switch signal.
+const int PIN_TILT = 7;     // HW-505 mercury tilt switch signal.
+const int PIN_LED_R = 4;    // HW-479 RGB LED pins.
+const int PIN_LED_G = 5;
+const int PIN_LED_B = 6;
 
 // ---------- behaviour switches (check on the bench) ----------
 const bool LED_COMMON_ANODE = false;  // true if the LED lights when its pin goes LOW
