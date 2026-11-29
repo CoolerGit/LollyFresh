@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { estimate } from '../shared/engine.ts';
 import { REFERENCE_PROFILES, genericProfile, sameProduce } from '../shared/profiles.ts';
-import type { Leg, Lot, Profile, Reading, Segment } from '../shared/types.ts';
+import type { JourneySnapshot, Leg, LocationType, Lot, Profile, Reading, Segment } from '../shared/types.ts';
 import {
-  type Actor, type Db, addCustody, getLot, getLotByCode, getProfile, insertProfile, insertReadings, listProfiles, lotHistory, openSegment, updateProfile,
+  type Actor, type Db, addCustody, getLocation, getLot, getLotByCode, getProfile, insertProfile, insertReadings, latestJourneySnapshot, listLocations, listProfiles, lotHistory, openSegment, saveJourneySnapshot, updateProfile,
 } from './db.ts';
 import { aiProfile, aiSummary, llmConfigured, validateProfile } from './llm.ts';
 import { deviceStatus, ledFor, listDevices, notePackets } from './devices.ts';
@@ -37,6 +37,7 @@ const optReading = (v: unknown, lo: number, hi: number) => {
   return Number.isFinite(n) && n >= lo && n <= hi ? n : null; // out-of-range sensor values become unknown
 };
 const bit = (v: unknown) => (v === 1 || v === true || v === '1' ? 1 : 0);
+const truthy = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true';
 
 /** `fallbackTs` is used when the device sent no usable clock; callers keep it distinct per reading. */
 export function parseReading(raw: any, now: number, fallbackTs = now): Reading {
@@ -100,14 +101,29 @@ function newCode(db: Db): string {
   }
 }
 
+/** Resolve a named master-data location and return its canonical spelling.  The UI gets these
+ * values from GET /api/locations, so route fields are dropdowns rather than arbitrary strings. */
+function routeLocation(db: Db, raw: unknown, type: LocationType, field: string) {
+  const name = str(raw, field);
+  const location = getLocation(db, name, type);
+  if (!location) throw bad(`${field} must be a ${type} from the location list.`);
+  return location.name;
+}
+
+function singleLocation(db: Db, type: LocationType) {
+  const location = listLocations(db, type)[0];
+  if (!location) throw new HttpError(500, `No ${type} location is configured.`);
+  return location.name;
+}
+
 const deviceBusy = (db: Db, deviceId: string) =>
   db.prepare(`SELECT l.code FROM segments s JOIN lots l ON l.id = s.lot_id WHERE s.device_id = ? AND s.ended_at IS NULL AND s.kind = 'transit'`).get(deviceId) as { code: string } | undefined;
 
-function startTransit(db: Db, lotId: number, leg: Leg, deviceId: string, driver: string, at: number, shared = false) {
+function startTransit(db: Db, lotId: number, leg: Leg, deviceId: string, driver: string, at: number, shared = false, simulated = false) {
   const busy = deviceBusy(db, deviceId);
   if (busy && !shared) throw new HttpError(409, `Crate sensor ${deviceId} is already recording lot ${busy.code}. End that trip first, or create a shared-sensor shipment.`);
-  db.prepare(`INSERT INTO segments (lot_id, kind, leg, device_id, driver_name, shared_sensor, started_at) VALUES (?, 'transit', ?, ?, ?, ?, ?)`)
-    .run(lotId, leg, deviceId, driver, shared ? 1 : 0, at);
+  db.prepare(`INSERT INTO segments (lot_id, kind, leg, device_id, driver_name, shared_sensor, simulated, started_at) VALUES (?, 'transit', ?, ?, ?, ?, ?, ?)`)
+    .run(lotId, leg, deviceId, driver, shared ? 1 : 0, simulated ? 1 : 0, at);
 }
 
 const endOpen = (db: Db, lotId: number, at: number) =>
@@ -130,12 +146,40 @@ function lotView(db: Db, lot: Lot, now: number, withSeries: boolean) {
   const sharedWith = open?.device_id
     ? db.prepare(`SELECT l.code FROM segments s JOIN lots l ON l.id = s.lot_id WHERE s.device_id = ? AND s.kind = 'transit' AND s.ended_at IS NULL AND s.id <> ? ORDER BY l.code`).all(open.device_id, open.id).map((x: any) => x.code as string)
     : [];
-  const base = { lot, profile, estimate: est, open_segment: open ? { ...open, readings: undefined } : null, shared_with: sharedWith, last_reading: lastReading, recent_events: recentEvents };
+  const base = { lot, profile, estimate: est, open_segment: open ? { ...open, readings: undefined } : null, shared_with: sharedWith, last_reading: lastReading, recent_events: recentEvents, latest_snapshot: latestJourneySnapshot(db, lot.id) };
   if (!withSeries) return { ...base, estimate: { ...est, segments: undefined } };
   const parent = lot.parent_lot_id ? getLot(db, lot.parent_lot_id) : null;
   const children = db.prepare('SELECT code, quantity, unit, destination, status FROM lots WHERE parent_lot_id = ?').all(lot.id);
   const segs = segments.map((s: Segment) => ({ ...s, readings: downsample(s.readings, 400) }));
   return { ...base, segments: segs, parent: parent ? { code: parent.code } : null, children, recent_readings: open?.readings.slice(-20) ?? [], custody: custodyOf(db, lot) };
+}
+
+/** Capture the exact hand-off result before a later profile edit or a delayed upload can alter
+ * the live calculation.  The live estimate remains useful, but receivers can always see what
+ * the driver recorded at arrival. */
+function snapshotJourney(db: Db, lotId: number, segmentId: number, recordedAt: number) {
+  const lot = getLot(db, lotId)!;
+  const profile = getProfile(db, lot.profile_id)!;
+  const segments = lotHistory(db, lot);
+  const est = estimate(profile, segments, lot.initial_age_days, lot.quantity, recordedAt);
+  const ended = segments.find((s) => s.id === segmentId);
+  const last = ended?.readings.at(-1) ?? null;
+  const snapshot: JourneySnapshot = {
+    segment_id: segmentId,
+    lot_id: lotId,
+    recorded_at: recordedAt,
+    state: est.state,
+    days_left_low: est.state === 'unknown' ? null : est.days_left_low,
+    days_left_high: est.state === 'unknown' ? null : est.days_left_high,
+    dispatch_by_ts: est.dispatch_by_ts,
+    stem_c: last?.stem_c ?? null,
+    air_c: last?.air_c ?? null,
+    rh_pct: last?.rh_pct ?? null,
+    photo_adc: last?.photo_adc ?? null,
+    events: est.events,
+    source: ended?.simulated || last?.source === 'sim' ? 'simulated' : 'sensor',
+  };
+  saveJourneySnapshot(db, snapshot);
 }
 
 const summaryCache = new Map<string, { text: string; ai: boolean }>();
@@ -166,6 +210,7 @@ const route = (method: string, pattern: string, h: Handler) =>
 route('GET', '/api/health', () => ({ ok: true, llm: llmConfigured() }));
 
 route('GET', '/api/profiles', ({ db }) => listProfiles(db));
+route('GET', '/api/locations', ({ db }) => listLocations(db));
 
 route('POST', '/api/profiles/resolve', async ({ db, body }) => {
   const name = str(body.name, 'Produce');
@@ -204,21 +249,24 @@ route('POST', '/api/lots', async ({ db, body, now }) => {
   const produce = str(body.produce, 'Produce');
   const quantity = numIn(body.quantity, 'Quantity', 0.01, 1_000_000)!;
   const unit = ['kg', 'crates', 'units'].includes(body.unit) ? body.unit : 'kg';
-  const origin = str(body.origin, 'Origin');
-  const destination = str(body.destination, 'Destination');
+  // A new mission always begins on the farm and arrives at the factory.  The second leg is
+  // created later by the driver from the warehouse pickup queue.
+  const origin = routeLocation(db, body.origin, 'farm', 'From');
+  const destination = routeLocation(db, body.destination, 'factory', 'To');
   const driver = str(body.driver, 'Driver', 60);
-  const device = str(body.device_id, 'Crate sensor ID', 40);
+  const simulated = truthy(body.simulated);
   const age = numIn(body.initial_age_days, 'Days since harvest', 0, 365, false) ?? 0;
   // The profile lookup may wait on the LLM, so it happens first. Everything after it is synchronous,
   // so no other request can slip between the busy check and the insert.
   const profile = await findOrCreateProfile(db, produce);
   const code = newCode(db);
+  const device = str(body.device_id, 'Crate sensor ID', 40, !simulated) || `SIM-${code}`;
   db.exec('BEGIN');
   try {
     const res = db.prepare(`INSERT INTO lots (code, profile_id, produce_name, quantity, unit, origin, destination, initial_age_days, status, created_at)
       VALUES (?,?,?,?,?,?,?,?, 'in_transit', ?)`).run(code, profile.id!, produce, quantity, unit, origin, destination, age, now);
-    startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now); // throws 409 if the sensor is busy
-    addCustody(db, Number(res.lastInsertRowid), now, 'created', { role: 'driver', name: driver }, `${quantity} ${unit} loaded at ${origin}, sensor ${device}`);
+    startTransit(db, Number(res.lastInsertRowid), 'farm_factory', device, driver, now, false, simulated); // throws 409 if the sensor is busy
+    addCustody(db, Number(res.lastInsertRowid), now, 'created', { role: 'driver', name: driver }, `${quantity} ${unit} loaded at ${origin}, ${simulated ? 'simulated tracker' : `sensor ${device}`}`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLotByCode(db, code)!, now, true);
@@ -239,20 +287,21 @@ route('POST', '/api/lots/:code/end-trip', ({ db, params, body, now }) => {
   if (!seg || seg.kind !== 'transit') throw new HttpError(409, `${lot.code} is not on a trip.`);
   // Shared shipments are one physical journey. Ending it from any of its lot pages closes
   // every co-located lot at the same timestamp, so their histories stay aligned.
-  const companionIds = seg.device_id
-    ? (db.prepare(`SELECT lot_id FROM segments WHERE device_id = ? AND kind = 'transit' AND started_at = ? AND ended_at IS NULL`).all(seg.device_id, seg.started_at) as { lot_id: number }[]).map((x) => x.lot_id)
-    : [lot.id];
+  const companions = seg.device_id
+    ? db.prepare(`SELECT id, lot_id FROM segments WHERE device_id = ? AND kind = 'transit' AND started_at = ? AND ended_at IS NULL`).all(seg.device_id, seg.started_at) as { id: number; lot_id: number }[]
+    : [{ id: seg.id, lot_id: lot.id }];
   db.exec('BEGIN');
   try {
     const retail = seg.leg === 'factory_retail';
     const actor = actorOf(body, 'driver');
-    for (const id of companionIds) {
-      const companion = getLot(db, id)!;
-      endOpen(db, id, now);
-      setStatus(db, id, retail ? 'at_retail' : 'arrived');
+    for (const companionSegment of companions) {
+      const companion = getLot(db, companionSegment.lot_id)!;
+      endOpen(db, companion.id, now);
+      setStatus(db, companion.id, retail ? 'at_retail' : 'arrived');
       // Shared-sensor lots can have different recipients. Their common transport ends together,
       // but the custody record must retain each lot's own destination.
-      addCustody(db, id, now, retail ? 'received' : 'arrived', actor, `At ${companion.destination}`);
+      addCustody(db, companion.id, now, retail ? 'received' : 'arrived', actor, `At ${companion.destination}`);
+      snapshotJourney(db, companion.id, companionSegment.id, now);
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -276,7 +325,7 @@ route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
   if (parts.length < 2 || parts.length > 10) throw bad('Split into 2 to 10 parts.');
   const parsed = parts.map((p: any, i: number) => ({
     quantity: numIn(p.quantity, `Part ${i + 1} quantity`, 0.01, lot.quantity)!,
-    destination: str(p.destination, `Part ${i + 1} destination`),
+    destination: routeLocation(db, p.destination, 'retailer', `Part ${i + 1} destination`),
   }));
   const total = parsed.reduce((a: number, p: any) => a + p.quantity, 0);
   if (Math.abs(total - lot.quantity) > 1e-6)
@@ -304,17 +353,19 @@ route('POST', '/api/lots/:code/split', ({ db, params, body, now }) => {
 
 route('POST', '/api/lots/:code/leg2', ({ db, params, body, now }) => {
   const lot = lotOr404(db, params[0]);
-  if (!['arrived', 'in_storage'].includes(lot.status)) throw new HttpError(409, `${lot.code} must be at the factory to start the retail leg.`);
-  const device = str(body.device_id, 'Crate sensor ID', 40);
+  if (lot.status !== 'in_storage') throw new HttpError(409, `${lot.code} must be received into factory storage before a driver can start the retail leg.`);
   const driver = str(body.driver, 'Driver', 60);
-  const dest = str(body.destination, 'Destination', 80, false);
+  const dest = routeLocation(db, body.destination, 'retailer', 'To');
+  const simulated = truthy(body.simulated);
+  const device = str(body.device_id, 'Crate sensor ID', 40, !simulated) || `SIM-${lot.code}-RETAIL`;
+  const factory = singleLocation(db, 'factory');
   db.exec('BEGIN');
   try {
     endOpen(db, lot.id, now);
-    startTransit(db, lot.id, 'factory_retail', device, driver, now);
-    if (dest) db.prepare('UPDATE lots SET destination = ? WHERE id = ?').run(dest, lot.id);
+    startTransit(db, lot.id, 'factory_retail', device, driver, now, false, simulated);
+    db.prepare('UPDATE lots SET origin = ?, destination = ? WHERE id = ?').run(factory, dest, lot.id);
     setStatus(db, lot.id, 'in_transit');
-    addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'warehouse'), `To ${dest || lot.destination}, driver ${driver}, sensor ${device}`);
+    addCustody(db, lot.id, now, 'dispatched', actorOf(body, 'driver'), `Driver ${driver} picked up at ${factory} for ${dest}, ${simulated ? 'simulated tracker' : `sensor ${device}`}`);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   return lotView(db, getLot(db, lot.id)!, now, true);

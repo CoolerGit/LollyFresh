@@ -31,6 +31,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
   const wifiLive = relay.mode === 'idle' && device?.seconds_since_last_packet != null && device.seconds_since_last_packet < 60;
   const confirm = useRef<HTMLDialogElement>(null);
   const [ending, setEnding] = useState(false);
+  const startedSimulation = useRef(false);
   const e = v.estimate;
   const r: Reading | null = relay.latest ?? v.last_reading;
   // Closing the tab drops the Bluetooth link and stops recording: warn first.
@@ -42,6 +43,15 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
   }, [relay.mode, relay.queued]);
   const events = (v.recent_events ?? []).filter((x) => x.ts >= seg.started_at).slice().reverse();
 
+  // Simulated missions start producing a real server-side reading as soon as their trip page
+  // opens. Hardware missions stay idle until the driver connects the calibrated stick.
+  useEffect(() => {
+    if (seg.simulated && relay.mode === 'idle' && !startedSimulation.current) {
+      startedSimulation.current = true;
+      relay.startSim();
+    }
+  }, [seg.simulated, relay.mode, relay.startSim]);
+
   async function endTrip() {
     setEnding(true);
     try {
@@ -51,7 +61,7 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
       await api(`/api/lots/${v.lot.code}/end-trip`, { body: actor(role) });
        // Lets the next demo view continue the same hand-off without searching the seeded board.
        localStorage.setItem('lf.lastLot', v.lot.code);
-      toast(`Trip ended. ${v.lot.code} is waiting at ${v.lot.destination}.`);
+      toast(`Trip ended. ${v.lot.code} is waiting at ${v.lot.destination}. Continue in the Warehouse view.`);
       navigate(role === 'driver' ? '/' : `/lots/${v.lot.code}`);
     } catch (err) {
       toast((err as Error).message, true);
@@ -90,10 +100,10 @@ function Trip({ v, reload }: { v: LotView; reload: () => void }) {
 
           <section className="card stack" aria-labelledby="conn-h">
             <div className="card-head" style={{ marginBottom: 0 }}>
-              <h2 id="conn-h">Sensor {seg.device_id}</h2>
+              <h2 id="conn-h">{seg.simulated ? 'Simulated conditions' : `Sensor ${seg.device_id}`}</h2>
               <span className="row small">
                 <span key={relay.pulse} className={`dotlive${relay.mode === 'idle' && !wifiLive ? ' off' : ' pulse'}`} aria-hidden="true" />
-                {relay.mode === 'ble' ? 'Bluetooth connected' : relay.mode === 'sim' ? 'Simulator running' : wifiLive ? 'Receiving over wifi' : 'Not connected'}
+                {relay.mode === 'ble' ? 'Bluetooth connected' : relay.mode === 'sim' ? 'Simulated stream running' : wifiLive ? 'Receiving over wifi' : 'Not connected'}
               </span>
             </div>
             {relay.mode === 'idle' ? (

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { Estimate, Segment, SegmentResult } from '../../../shared/types.ts';
 import { onionMassLossRate, studyFor, tomatoFirmnessRate } from '../../../shared/studies.ts';
-import { actor, api, daysText, duration, f0, f1, Link, LEG_LABEL, navigate, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
+import { actor, api, daysText, duration, f0, f1, Link, LEG_LABEL, pct, STATE_LABEL, STATUS_LABEL, useData, useRole, useToast, type LotView } from '../lib.tsx';
 import { RetailLot } from './Incoming.tsx';
 import { QualityChart, TempChart } from '../chart.tsx';
 import { CustodyTrail, ErrorCard, Field, Icon, Skeletons, Summary } from '../ui.tsx';
@@ -224,10 +224,8 @@ function Study({ v }: { v: LotView }) {
 function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }) {
   const { role } = useRole();
   const toast = useToast();
-  const { lot, estimate: e } = v;
+  const { lot } = v;
   const store = useRef<HTMLDialogElement>(null);
-  const split = useRef<HTMLDialogElement>(null);
-  const leg2 = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
 
   async function run(path: string, body: unknown, done: string, dlg?: HTMLDialogElement | null) {
@@ -236,25 +234,13 @@ function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void 
       const res = await api<any>(`/api/lots/${lot.code}/${path}`, { body: { ...(body as object), ...actor(role) } });
       dlg?.close();
       toast(done);
-       if (res.codes) {
-         localStorage.setItem('lf.lastLot', res.codes[0]);
-         navigate(`/lots/${res.codes[0]}`);
-       } else {
-         // Retail dispatch keeps the current child lot as the hand-off the retailer should open.
-         if (path === 'leg2') localStorage.setItem('lf.lastLot', lot.code);
-         onChange(res);
-       }
+      onChange(res);
     } catch (err) { toast((err as Error).message, true); } finally { setBusy(false); }
   }
 
-  const atFactory = lot.status === 'arrived' || lot.status === 'in_storage';
   const buttons = [];
-  if (lot.status === 'in_transit') buttons.push(<Link key="trip" className="btn live" to={`/trip/${lot.code}`}><Icon name="bluetooth" />Open live trip</Link>);
   if (role === 'factory' && lot.status === 'arrived') buttons.push(<button key="store" className="btn primary" onClick={() => store.current?.showModal()}><Icon name="building-2" />Receive and store</button>);
-  if (role === 'factory' && atFactory) {
-    buttons.push(<button key="split" className="btn" onClick={() => split.current?.showModal()}><Icon name="git-branch" />Split lot</button>);
-    buttons.push(<button key="leg2" className="btn" onClick={() => leg2.current?.showModal()}><Icon name="truck" />Send to retailer</button>);
-  }
+  if (role === 'factory' && lot.status === 'in_storage') buttons.push(<span key="ready" className="chip state-fresh">Ready for driver pickup</span>);
 
   const form = (dlg: React.RefObject<HTMLDialogElement | null>, title: string, children: React.ReactNode, submit: string, onSubmit: (fd: FormData) => void) => (
     <dialog ref={dlg} aria-label={title}>
@@ -276,35 +262,8 @@ function Actions({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void 
         <Field id="st-temp" label="Storage temperature (°C)" help={`This produce keeps best at ${v.profile.ref_temp_c} °C. Storage time is counted at this temperature, not measured.`}>
           <input id="st-temp" name="t" className="input" inputMode="decimal" defaultValue={v.profile.ref_temp_c} required />
         </Field>
-      ), 'Start storage', (fd) => run('store', { assumed_temp_c: Number(fd.get('t')) }, `${lot.code} is in storage.`, store.current))}
-      {form(split, `Split ${lot.code}`, <SplitFields total={lot.quantity} unit={lot.unit} />, 'Split lot', (fd) => {
-        const parts = [0, 1, 2].map((i) => ({ quantity: Number(fd.get(`q${i}`)), destination: String(fd.get(`d${i}`) ?? '') })).filter((p) => p.quantity > 0 || p.destination);
-        run('split', { parts }, `${lot.code} split into ${parts.length} lots. Each keeps the journey so far.`, split.current);
-      })}
-      {form(leg2, `Send ${lot.code} to a retailer`, (
-        <>
-          <Field id="l2-dest" label="Retailer"><input id="l2-dest" name="dest" className="input" defaultValue={lot.destination.includes('packhouse') ? '' : lot.destination} required /></Field>
-          <div className="split2">
-            <Field id="l2-driver" label="Driver"><input id="l2-driver" name="driver" className="input" required /></Field>
-            <Field id="l2-dev" label="Sensor ID"><input id="l2-dev" name="dev" className="input" required spellCheck={false} /></Field>
-          </div>
-        </>
-      ), 'Start retail trip', (fd) => run('leg2', { destination: fd.get('dest'), driver: fd.get('driver'), device_id: fd.get('dev') }, `${lot.code} is on the way to the retailer.`, leg2.current))}
+      ), 'Start storage', (fd) => run('store', { assumed_temp_c: Number(fd.get('t')) }, `${lot.code} is stored and ready for driver pickup.`, store.current))}
     </div>
-  );
-}
-
-function SplitFields({ total, unit }: { total: number; unit: string }) {
-  return (
-    <>
-      <p className="small soft">The lot has {total} {unit}. Parts must add up to {total} {unit}. Each part keeps the full history so far. Leave the third row empty for a two-way split.</p>
-      {[0, 1, 2].map((i) => (
-        <div key={i} className="split2">
-          <Field id={`sp-q${i}`} label={`Part ${i + 1} quantity`}><input id={`sp-q${i}`} name={`q${i}`} className="input" inputMode="decimal" defaultValue={i < 2 ? total / 2 : ''} /></Field>
-          <Field id={`sp-d${i}`} label="Going to"><input id={`sp-d${i}`} name={`d${i}`} className="input" /></Field>
-        </div>
-      ))}
-    </>
   );
 }
 

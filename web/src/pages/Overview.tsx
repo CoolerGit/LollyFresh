@@ -49,8 +49,9 @@ export function Overview() {
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>Today's crates</h1>
-          <p className="soft">Shelf life left in every lot on the road, in storage and at the shelf, worst first.</p>
+          <p className="small soft">Warehouse workspace</p>
+          <h1>Incoming and stored lots</h1>
+          <p className="soft">Track driver arrivals, record storage, and see which lot should leave next.</p>
         </div>
         <FindLot compact />
       </div>
@@ -87,9 +88,7 @@ export function Overview() {
             <div className="span-8 stack">
               <h2>Lot board</h2>
               {board.length === 0
-                ? <Empty title="No lots yet" action={<Link className="btn primary" to="/new"><Icon name="add" />Create the first lot</Link>}>
-                    A lot starts when a driver loads a crate and enters what is in it.
-                  </Empty>
+                ? <Empty title="No arrivals yet">Driver-created missions appear here when their first journey ends at the factory.</Empty>
                 : <div className="grid grid-2">{board.map((v, i) => <LotTicket key={v.lot.id} v={v} index={i} />)}</div>}
             </div>
             <aside className="span-4 stack" aria-labelledby="events-h">

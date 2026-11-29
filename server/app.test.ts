@@ -11,9 +11,32 @@ const server = createServer((req, res) => void handleApi(db, req, res)).listen(0
 after(() => server.close());
 const base = () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 const call = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(base() + path, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  // Routes are selected from the location registry. Most tests exercise sensor
+  // and forecast behaviour, so give those fixtures the canonical demo route.
+  const payload = path === '/api/lots' && body && typeof body === 'object'
+    ? { ...(body as object), origin: 'Farm', destination: 'Factory' }
+    : body;
+  const res = await fetch(base() + path, { method, headers: { 'content-type': 'application/json' }, body: payload ? JSON.stringify(payload) : undefined });
   return { status: res.status, data: (await res.json()) as any };
 };
+
+test('a fresh database has route choices but no fake operational lots', () => {
+  const fresh = openDb(':memory:');
+  const locations = (fresh.prepare('SELECT name, type FROM locations ORDER BY id').all() as { name: string; type: string }[])
+    .map(({ name, type }) => ({ name, type }));
+  assert.deepEqual(locations, [
+    { name: 'Farm', type: 'farm' },
+    { name: 'Factory', type: 'factory' },
+    { name: 'Retailer', type: 'retailer' },
+  ]);
+  assert.equal((fresh.prepare('SELECT COUNT(*) AS n FROM lots').get() as { n: number }).n, 0);
+});
+
+test('the location endpoint supplies the dropdown registry', async () => {
+  const locations = await call('GET', '/api/locations');
+  assert.equal(locations.status, 200);
+  assert.deepEqual(locations.data.map((location: { type: string }) => location.type), ['farm', 'factory', 'retailer']);
+});
 
 test('full journey: farm → factory → store → split → retail leg → delivered', async () => {
   const created = await call('POST', '/api/lots', {
@@ -37,14 +60,17 @@ test('full journey: farm → factory → store → split → retail leg → deli
   const busy = await call('POST', '/api/lots', { produce: 'Tomatoes', quantity: 1, origin: 'x', destination: 'y', driver: 'z', device_id: 'T-1' });
   assert.equal(busy.status, 409);
 
-  assert.equal((await call('POST', `/api/lots/${code}/end-trip`)).data.lot.status, 'arrived');
+  const arrived = await call('POST', `/api/lots/${code}/end-trip`);
+  assert.equal(arrived.data.lot.status, 'arrived');
+  assert.equal(arrived.data.latest_snapshot.source, 'sensor');
+  assert.ok(arrived.data.latest_snapshot.days_left_low > 0, 'arrival preserves an operational freshness range');
   assert.equal((await call('POST', `/api/lots/${code}/store`, { assumed_temp_c: 12 })).data.lot.status, 'in_storage');
 
   const tooMuch = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 40, destination: 'S1' }, { quantity: 20, destination: 'S2' }] });
   assert.equal(tooMuch.status, 400);
   const tooLittle = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 20, destination: 'S1' }, { quantity: 20, destination: 'S2' }] });
   assert.equal(tooLittle.status, 400, 'a partial split must not silently drop quantity');
-  const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 30, destination: 'Shop 1' }, { quantity: 20, destination: 'Shop 2' }] });
+  const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 30, destination: 'Retailer' }, { quantity: 20, destination: 'Retailer' }] });
   assert.equal(split.data.codes.length, 2);
 
   const child = split.data.codes[0];
@@ -52,7 +78,7 @@ test('full journey: farm → factory → store → split → retail leg → deli
   assert.ok(childView.data.estimate.measured_min > 0.9, 'child inherits the parent leg-1 readings');
   assert.equal(childView.data.estimate.events, 1);
 
-  assert.equal((await call('POST', `/api/lots/${child}/leg2`, { device_id: 'T-1', driver: 'Bo' })).data.lot.status, 'in_transit');
+  assert.equal((await call('POST', `/api/lots/${child}/leg2`, { device_id: 'T-1', driver: 'Bo', destination: 'Retailer' })).data.lot.status, 'in_transit');
   assert.equal((await call('POST', `/api/lots/${child}/end-trip`)).data.lot.status, 'at_retail');
   const sibling = await call('GET', `/api/lots/${split.data.codes[1]}`);
   assert.equal(sibling.data.estimate.events, 1, 'sibling is not affected by the other child\'s leg 2');
@@ -225,9 +251,9 @@ test('custody trail records every hand-over with who did it, and reports are app
   const code = c.data.lot.code;
   await call('POST', `/api/lots/${code}/end-trip`, { actor_role: 'driver', actor_name: 'Ravi' });
   await call('POST', `/api/lots/${code}/store`, { assumed_temp_c: 10, actor_role: 'warehouse', actor_name: 'Mei' });
-  const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 6, destination: 'Shop A' }, { quantity: 6, destination: 'Shop B' }] });
+  const split = await call('POST', `/api/lots/${code}/split`, { parts: [{ quantity: 6, destination: 'Retailer' }, { quantity: 6, destination: 'Retailer' }] });
   const child = split.data.codes[0];
-  await call('POST', `/api/lots/${child}/leg2`, { device_id: 'CUST-2', driver: 'Bo', destination: 'Shop A' });
+  await call('POST', `/api/lots/${child}/leg2`, { device_id: 'CUST-2', driver: 'Bo', destination: 'Retailer' });
   await call('POST', `/api/lots/${child}/end-trip`, { actor_role: 'retailer', actor_name: 'Shop A' });
   const bad = await call('POST', `/api/lots/${child}/report`, { note: '' });
   assert.equal(bad.status, 400, 'a report needs a description');

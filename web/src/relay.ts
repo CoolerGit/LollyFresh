@@ -31,18 +31,22 @@ function enqueue(device: string, r: Reading) {
   return q.length;
 }
 
-const inFlight = new Set<string>();
+// Keep the actual upload promise, not just a boolean.  Ending a trip must be able to await an
+// upload that was already started by a just-arrived simulator/Bluetooth packet.
+const inFlight = new Map<string, Promise<void>>();
 const sizeListeners = new Set<(device: string, n: number) => void>();
 
 /** Upload one batch for a device. One flusher per device at a time. Only readings the server
  *  stored (or already had) leave the queue; readings it could not place in any trip are moved to
  *  a rejected list and reported, never silently deleted. */
 export async function flushDevice(device: string): Promise<void> {
-  if (inFlight.has(device) || !navigator.onLine) return;
+  const existing = inFlight.get(device);
+  if (existing) return existing;
+  if (!navigator.onLine) return;
   const batch = readQueue(device).slice(0, 200);
   if (!batch.length) return;
-  inFlight.add(device);
-  try {
+  let task: Promise<void>;
+  task = (async () => {
     const res = await fetch('/api/readings', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ device_id: device, readings: batch.map(({ qid: _q, ...r }) => r) }),
@@ -57,7 +61,10 @@ export async function flushDevice(device: string): Promise<void> {
     const rest = readQueue(device).filter((r) => !sent.has(r.qid));
     save(qKey(device), rest);
     sizeListeners.forEach((l) => l(device, rest.length));
-  } catch { /* offline or server down: keep the queue, retry next tick */ } finally { inFlight.delete(device); }
+  })().catch(() => { /* offline or server down: keep the queue, retry next tick */ })
+    .finally(() => { if (inFlight.get(device) === task) inFlight.delete(device); });
+  inFlight.set(device, task);
+  return task;
 }
 
 /** Upload everything saved for a device. Returns how many readings are still stuck on the phone
@@ -124,6 +131,12 @@ export function useRelay(device: string, refTemp: number) {
     setPackets((p) => p + 1);
     setPulse((p) => p + 1);
     setLatest(r);
+    // Do not wait for the three-second background timer before showing a live mission update.
+    // `drain()` will await this exact request if the driver ends the trip immediately.
+    void flushDevice(device).then(() => {
+      setQueued(readQueue(device).length);
+      setRejected(rejectedCount(device));
+    });
   }, [device]);
 
   const drain = useCallback(() => drainDevice(device), [device]);
@@ -136,21 +149,25 @@ export function useRelay(device: string, refTemp: number) {
     return () => { sizeListeners.delete(onSize); window.removeEventListener('online', on); window.removeEventListener('offline', off); };
   }, [device]);
 
-  // Simulator: one reading every 2 s, temperature eases toward a target the operator can push around.
+  const emitSimReading = useCallback(() => {
+    const s = sim.current, now = Date.now();
+    s.temp += (s.target - s.temp) * 0.15 + (Math.random() - 0.5) * 0.2;
+    push({
+      ts: now, stem_c: +s.temp.toFixed(2), air_c: +(s.temp + 1.4 + (Math.random() - 0.5) * 0.4).toFixed(1),
+      rh_pct: Math.round(90 + (Math.random() - 0.5) * 4), photo_adc: now < s.lightUntil ? 2800 : Math.round(150 + Math.random() * 100),
+      shock_edge: s.knock ? 1 : 0, tap_edge: s.knock && Math.random() > 0.3 ? 1 : 0, tilt_state: now < s.tiltUntil ? 1 : 0, source: 'sim',
+    });
+    s.knock = false;
+  }, [push]);
+
+  // Simulator: emit immediately, then every 2 s.  A new demo mission can therefore be ended
+  // straight away and still leave a truthful recorded condition snapshot.
   useEffect(() => {
     if (mode !== 'sim') return;
-    const t = setInterval(() => {
-      const s = sim.current, now = Date.now();
-      s.temp += (s.target - s.temp) * 0.15 + (Math.random() - 0.5) * 0.2;
-      push({
-        ts: now, stem_c: +s.temp.toFixed(2), air_c: +(s.temp + 1.4 + (Math.random() - 0.5) * 0.4).toFixed(1),
-        rh_pct: Math.round(90 + (Math.random() - 0.5) * 4), photo_adc: now < s.lightUntil ? 2800 : Math.round(150 + Math.random() * 100),
-        shock_edge: s.knock ? 1 : 0, tap_edge: s.knock && Math.random() > 0.3 ? 1 : 0, tilt_state: now < s.tiltUntil ? 1 : 0, source: 'sim',
-      });
-      s.knock = false;
-    }, 2000);
+    emitSimReading();
+    const t = setInterval(emitSimReading, 2000);
     return () => clearInterval(t);
-  }, [mode, push]);
+  }, [mode, emitSimReading]);
 
   const simControls: SimControls = {
     warm: () => { sim.current.target = 28; },

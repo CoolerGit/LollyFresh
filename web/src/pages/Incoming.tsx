@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { actor, api, day, daysText, f0, f1, Link, sellBy, STATE_LABEL, useData, useToast, type LotView } from '../lib.tsx';
+import { actor, api, day, daysText, f0, f1, Link, sellBy, STATE_LABEL, useData, useToast, when, type LotView } from '../lib.tsx';
 import { CustodyTrail, Empty, ErrorCard, Field, Icon, Skeletons, Summary } from '../ui.tsx';
 
 const isIncoming = (v: LotView) => v.lot.status === 'in_transit' && v.open_segment?.leg === 'factory_retail';
@@ -71,7 +71,7 @@ function RetailCard({ v, index }: { v: LotView; index: number }) {
   );
 }
 
-/** Retailer view of one lot: the sell-by date first, receipt and problems second, evidence on request. */
+/** Retailer view: a completed driver hand-off, the saved arrival snapshot and sell-by guidance. */
 export function RetailLot({ v, onChange }: { v: LotView; onChange: (v?: LotView) => void }) {
   const toast = useToast();
   const report = useRef<HTMLDialogElement>(null);
@@ -98,10 +98,7 @@ export function RetailLot({ v, onChange }: { v: LotView; onChange: (v?: LotView)
           <h1>{lot.produce_name}</h1>
           <p className="soft">{lot.quantity} {lot.unit} for {lot.destination}. {onWay ? `On the way from ${lot.origin}.` : 'In store.'}</p>
         </div>
-        <div className="row">
-          {onWay && <button className="btn primary" disabled={busy} onClick={() => post('end-trip', {}, `${lot.code} accepted. Sell by ${sb ? day(sb) : 'date pending'}.`)}><Icon name="check" />Accept delivery</button>}
-          <button className="btn" onClick={() => report.current?.showModal()}><Icon name="warning" />Report a problem</button>
-        </div>
+        <div className="row"><button className="btn" onClick={() => report.current?.showModal()}><Icon name="warning" />Report a problem</button></div>
       </div>
 
       {v.shared_with?.length ? <div className="card quiet"><strong>Shared environment.</strong> This lot travelled with {v.shared_with.join(', ')} under one sensor. Its date still uses this produce's own profile.</div> : null}
@@ -130,6 +127,20 @@ export function RetailLot({ v, onChange }: { v: LotView; onChange: (v?: LotView)
           </div>
         </div>
       </section>
+
+      {v.latest_snapshot && (
+        <section className="card quiet stack" aria-label="Recorded arrival condition">
+          <div className="card-head" style={{ marginBottom: 0 }}>
+            <h2>Recorded at arrival</h2>
+            <span className="chip plain">{v.latest_snapshot.source === 'simulated' ? 'Simulated mission' : 'Sensor mission'}</span>
+          </div>
+          <p className="small soft">Driver ended the transport at {when(v.latest_snapshot.recorded_at)}. This hand-off record does not change if later readings arrive.</p>
+          <div className="split2 small">
+            <div><strong>Freshness then</strong><br />{v.latest_snapshot.days_left_low == null ? 'No temperature reading recorded' : `${f1(v.latest_snapshot.days_left_low)} to ${f1(v.latest_snapshot.days_left_high ?? v.latest_snapshot.days_left_low)} days left`}</div>
+            <div><strong>Last produce temperature</strong><br />{v.latest_snapshot.stem_c == null ? 'Not recorded' : `${f1(v.latest_snapshot.stem_c)} °C`}</div>
+          </div>
+        </section>
+      )}
 
       <details className="more card">
         <summary>How we know</summary>

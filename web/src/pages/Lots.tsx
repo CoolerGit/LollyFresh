@@ -37,9 +37,8 @@ export function Lots() {
       <div className="page-head">
         <div>
           <h1>Lots</h1>
-          <p className="soft">Every crate group being tracked, shortest shelf life first.</p>
+          <p className="soft">Every crate group the warehouse is tracking, shortest shelf life first.</p>
         </div>
-        <Link className="btn primary" to="/new"><Icon name="add" />New lot</Link>
       </div>
 
       <div className="row" style={{ justifyContent: 'space-between' }}>

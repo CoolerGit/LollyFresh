@@ -11,14 +11,33 @@ Needs Node 24 or newer (uses the built-in `node:sqlite` and runs TypeScript dire
 ```bash
 npm install
 npm run build        # type-check and build the dashboard into dist/
-npm start            # http://localhost:8787, seeds demo lots on first run
+npm start            # http://localhost:8787, starts with a clean operations board
 ```
 
 Development with hot reload: `npm run dev:server` in one terminal, `npm run dev:web` in another (http://localhost:5173, proxies `/api`).
 
-Reset the demo: stop the server and delete `data/`. Set `SEED=0` to start empty.
+Reset the demo: stop the server and delete `data/`. The app deliberately does **not** create
+fake lots at startup. It only creates the three route records used by the dropdowns: Farm,
+Factory and Retailer.
 
 Tests: `npm test` (engine and API, Node's test runner) and `npm run e2e` (Playwright, builds the app and runs it against an in-memory database; screenshots land in `test-results/shots/`).
+
+## Demo workflow
+
+The landing screen is intentionally empty until somebody creates a mission. For the hardware-free
+demo, leave **Use simulated conditions** enabled; it produces clearly labelled simulated readings
+and saves the same arrival record as a real sensor journey.
+
+1. **Driver** creates one Farm → Factory mission. Both route fields are database-backed dropdowns.
+2. The driver watches the live condition screen and ends the journey. The app saves an immutable
+   freshness/condition snapshot for the warehouse.
+3. **Warehouse** receives the lot, enters its storage temperature, and makes it ready for pickup.
+4. **Driver** starts the Factory → Retailer journey from their own pickup list, then ends it.
+5. **Retailer** sees the delivered lot, sell-by guidance, chain of custody, and the saved arrival
+   snapshot. The retailer does not manage inventory or control journeys.
+
+Uncheck simulation and enter the printed sensor ID when the calibrated stick is ready. The firmware
+and its calibration are unchanged; Wi‑Fi uploads and browser Bluetooth both use the same API.
 
 ## On the phone
 

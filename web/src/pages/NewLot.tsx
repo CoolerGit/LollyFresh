@@ -1,62 +1,89 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Profile } from '../../../shared/types.ts';
-import { api, navigate, useData, useToast, type LotView } from '../lib.tsx';
+import { api, navigate, useData, useToast, type Location, type LotView } from '../lib.tsx';
 import { Field, Icon } from '../ui.tsx';
 import { ProfileCard } from './Profiles.tsx';
 
-type Form = { produce: string; quantity: string; unit: string; origin: string; destination: string; driver: string; device_id: string; initial_age_days: string };
-const remembered = (k: string) => localStorage.getItem(`lf.${k}`) ?? '';
+type Form = {
+  produce: string; quantity: string; unit: string; origin: string; destination: string;
+  driver: string; device_id: string; initial_age_days: string;
+};
+const remembered = (key: string) => localStorage.getItem(`lf.${key}`) ?? '';
 
+/** Driver-only first leg. Route choices come from the locations table rather than a frontend list. */
 export function NewLot() {
   const toast = useToast();
   const { data: profiles } = useData<Profile[]>('/api/profiles');
+  const { data: locations } = useData<Location[]>('/api/locations');
   const [f, setF] = useState<Form>({
     produce: '', quantity: '', unit: 'kg', origin: remembered('origin'), destination: remembered('destination'),
     driver: remembered('driver'), device_id: remembered('device'), initial_age_days: '',
   });
+  const [simulated, setSimulated] = useState(true);
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Profile | null | undefined>(undefined);
+  const farms = useMemo(() => (locations ?? []).filter((location) => location.type === 'farm'), [locations]);
+  const factories = useMemo(() => (locations ?? []).filter((location) => location.type === 'factory'), [locations]);
 
-  // Preview the matched profile without creating one (the AI lookup happens on submit).
+  useEffect(() => {
+    if (!locations?.length) return;
+    setF((current) => ({
+      ...current,
+      origin: current.origin || farms[0]?.name || '',
+      destination: current.destination || factories[0]?.name || '',
+    }));
+  }, [locations, farms, factories]);
+
   useEffect(() => {
     const name = f.produce.trim();
     if (name.length < 2) { setPreview(undefined); return; }
-    const t = setTimeout(() => api<Profile | null>('/api/profiles/resolve', { body: { name } }).then(setPreview).catch(() => setPreview(undefined)), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => api<Profile | null>('/api/profiles/resolve', { body: { name } }).then(setPreview).catch(() => setPreview(undefined)), 300);
+    return () => clearTimeout(timer);
   }, [f.produce]);
 
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    setF({ ...f, [k]: e.target.value });
-    if (errors[k]) setErrors({ ...errors, [k]: undefined });
+  const set = (key: keyof Form) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    setF({ ...f, [key]: event.target.value });
+    if (errors[key]) setErrors({ ...errors, [key]: undefined });
   };
 
   function validate() {
-    const e: typeof errors = {};
-    if (!f.produce.trim()) e.produce = 'Enter what is in the crate, for example "Tomatoes".';
-    const q = Number(f.quantity);
-    if (!f.quantity || !Number.isFinite(q) || q <= 0) e.quantity = 'Enter a quantity above zero.';
-    if (!f.origin.trim()) e.origin = 'Enter where you are picking up from.';
-    if (!f.destination.trim()) e.destination = 'Enter where the lot is going.';
-    if (!f.driver.trim()) e.driver = 'Enter your name so the next stage knows who carried it.';
-    if (!f.device_id.trim()) e.device_id = 'Enter the ID printed on the lollipop sensor.';
-    const a = f.initial_age_days === '' ? 0 : Number(f.initial_age_days);
-    if (!Number.isFinite(a) || a < 0 || a > 365) e.initial_age_days = 'Enter 0 to 365 days, or leave it blank.';
-    setErrors(e);
-    const first = Object.keys(e)[0];
-    if (first) document.getElementById(`nl-${first}`)?.focus();
+    const next: typeof errors = {};
+    if (!f.produce.trim()) next.produce = 'Choose or enter the produce in this crate.';
+    const quantity = Number(f.quantity);
+    if (!f.quantity || !Number.isFinite(quantity) || quantity <= 0) next.quantity = 'Enter a quantity above zero.';
+    if (!f.origin) next.origin = 'Choose the farm.';
+    if (!f.destination) next.destination = 'Choose the factory.';
+    if (!f.driver.trim()) next.driver = 'Enter the driver name for this mission.';
+    if (!simulated && !f.device_id.trim()) next.device_id = 'Enter the ID printed on the sensor stick.';
+    const age = f.initial_age_days === '' ? 0 : Number(f.initial_age_days);
+    if (!Number.isFinite(age) || age < 0 || age > 365) next.initial_age_days = 'Enter 0 to 365 days, or leave it blank.';
+    setErrors(next);
+    const first = Object.keys(next)[0] as keyof Form | undefined;
+    if (first) document.getElementById(`mission-${first}`)?.focus();
     return !first;
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
     if (busy || !validate()) return;
     setBusy(true);
     try {
-      const v = await api<LotView>('/api/lots', { body: { ...f, quantity: Number(f.quantity), initial_age_days: f.initial_age_days === '' ? 0 : Number(f.initial_age_days) } });
-      for (const k of ['origin', 'destination', 'driver'] as const) localStorage.setItem(`lf.${k}`, f[k]);
-      localStorage.setItem('lf.device', f.device_id);
-      toast(`Lot ${v.lot.code} created. Recording has started.`);
+      const v = await api<LotView>('/api/lots', {
+        body: {
+          ...f,
+          quantity: Number(f.quantity),
+          initial_age_days: f.initial_age_days === '' ? 0 : Number(f.initial_age_days),
+          simulated,
+          // The driver's typed name is the custody name.  Preview role is deliberately
+          // separate from identity, so a stale localStorage name can never be recorded here.
+          actor_role: 'driver',
+          actor_name: f.driver.trim(),
+        },
+      });
+      for (const key of ['origin', 'destination', 'driver'] as const) localStorage.setItem(`lf.${key}`, f[key]);
+      if (!simulated) localStorage.setItem('lf.device', f.device_id);
+      toast(`Mission ${v.lot.code} started. ${simulated ? 'Simulated conditions are running.' : 'Sensor recording is ready.'}`);
       navigate(`/trip/${v.lot.code}`);
     } catch (err) {
       toast((err as Error).message, true);
@@ -65,67 +92,78 @@ export function NewLot() {
     }
   }
 
-  const input = (k: keyof Form, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <input id={`nl-${k}`} className="input" value={f[k]} onChange={set(k)} aria-invalid={!!errors[k]}
-      aria-describedby={errors[k] ? `nl-${k}-err` : props['aria-describedby']} {...props} />
+  const input = (key: keyof Form, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
+    <input id={`mission-${key}`} className="input" value={f[key]} onChange={set(key)} aria-invalid={!!errors[key]}
+      aria-describedby={errors[key] ? `mission-${key}-err` : props['aria-describedby']} {...props} />
   );
 
   return (
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>New lot</h1>
-          <p className="soft">Load the crate, push the lollipop sensor in, then enter what you are carrying.</p>
+          <p className="small soft">Driver workspace</p>
+          <h1>Create a mission</h1>
+          <p className="soft">Start one crate’s farm-to-factory journey. The warehouse receives the same mission when you arrive.</p>
         </div>
       </div>
       <div className="grid grid-12">
         <form className="card stack span-7" onSubmit={submit} noValidate>
-          <Field id="nl-produce" label="Produce" error={errors.produce} help="Pick from the list or type anything. Tomato, Folva potato and Red Creole onion use study-backed profiles; other produce gets an AI profile.">
-            {input('produce', { list: 'produce-list', autoComplete: 'off', placeholder: 'Tomatoes', 'aria-describedby': 'nl-produce-help' })}
+          <h2>What is travelling?</h2>
+          <Field id="mission-produce" label="Produce" error={errors.produce} help="Tomato, Folva potato and Red Creole onion use research-backed profiles.">
+            {input('produce', { list: 'produce-list', autoComplete: 'off', placeholder: 'Tomatoes' })}
           </Field>
-          <datalist id="produce-list">{profiles?.map((p) => <option key={p.id} value={p.name} />)}</datalist>
+          <datalist id="produce-list">{profiles?.map((profile) => <option key={profile.id} value={profile.name} />)}</datalist>
           <div className="split2">
-            <Field id="nl-quantity" label="Quantity" error={errors.quantity}>
-              {input('quantity', { inputMode: 'decimal', placeholder: '120' })}
-            </Field>
-            <Field id="nl-unit" label="Unit">
-              <select id="nl-unit" className="input" value={f.unit} onChange={set('unit')}>
+            <Field id="mission-quantity" label="Quantity" error={errors.quantity}>{input('quantity', { inputMode: 'decimal', placeholder: '120' })}</Field>
+            <Field id="mission-unit" label="Unit">
+              <select id="mission-unit" className="input" value={f.unit} onChange={set('unit')}>
                 <option value="kg">kg</option><option value="crates">crates</option><option value="units">units</option>
               </select>
             </Field>
           </div>
-          <Field id="nl-origin" label="Picking up from" error={errors.origin}>{input('origin', { autoComplete: 'off', placeholder: 'Cameron Highlands farm' })}</Field>
-          <Field id="nl-destination" label="Delivering to" error={errors.destination}>{input('destination', { autoComplete: 'off', placeholder: 'Johor packhouse' })}</Field>
+          <h2>Route</h2>
           <div className="split2">
-            <Field id="nl-driver" label="Driver" error={errors.driver}>{input('driver', { autoComplete: 'name' })}</Field>
-            <Field id="nl-device_id" label="Sensor ID" error={errors.device_id} help="Printed on the stick.">
-              {input('device_id', { autoComplete: 'off', placeholder: 'LOLLY-07', spellCheck: false, 'aria-describedby': 'nl-device_id-help' })}
+            <Field id="mission-origin" label="From" error={errors.origin}>
+              <select id="mission-origin" className="input" value={f.origin} onChange={set('origin')} disabled={!farms.length}>
+                {!farms.length && <option value="">Loading farms…</option>}
+                {farms.map((location) => <option key={location.id} value={location.name}>{location.name}</option>)}
+              </select>
+            </Field>
+            <Field id="mission-destination" label="To" error={errors.destination}>
+              <select id="mission-destination" className="input" value={f.destination} onChange={set('destination')} disabled={!factories.length}>
+                {!factories.length && <option value="">Loading factories…</option>}
+                {factories.map((location) => <option key={location.id} value={location.name}>{location.name}</option>)}
+              </select>
             </Field>
           </div>
-          <Field id="nl-initial_age_days" label="Days since harvest (optional)" error={errors.initial_age_days} help="Leave blank if it was picked today.">
-            {input('initial_age_days', { inputMode: 'decimal', placeholder: '0', 'aria-describedby': 'nl-initial_age_days-help' })}
-          </Field>
-          <button className="btn primary block" type="submit" disabled={busy}>
-            <Icon name="truck" />{busy ? 'Creating lot…' : 'Create lot and start trip'}
+          <div className="split2">
+            <Field id="mission-driver" label="Driver" error={errors.driver}>{input('driver', { autoComplete: 'name', placeholder: 'Your name' })}</Field>
+            <Field id="mission-initial_age_days" label="Days since harvest" error={errors.initial_age_days}>{input('initial_age_days', { inputMode: 'decimal', placeholder: '0' })}</Field>
+          </div>
+          <label className="row" style={{ justifyContent: 'flex-start' }}>
+            <input type="checkbox" checked={simulated} onChange={(event) => setSimulated(event.target.checked)} />
+            <span><strong>Use simulated conditions</strong><br /><span className="small soft">Best for the demo while the sensor stick is being connected.</span></span>
+          </label>
+          {!simulated && <Field id="mission-device_id" label="Sensor ID" error={errors.device_id} help="Printed on the calibrated sensor stick.">
+            {input('device_id', { autoComplete: 'off', placeholder: 'LOLLY-07', spellCheck: false })}
+          </Field>}
+          <button className="btn primary block" type="submit" disabled={busy || !locations}>
+            <Icon name="truck" />{busy ? 'Starting mission…' : 'Start farm-to-factory mission'}
           </button>
         </form>
         <aside className="span-5 stack" aria-live="polite">
-          {preview ? (
-            <>
-              <h2>Profile for this lot</h2>
-              <ProfileCard p={preview} />
-            </>
-          ) : preview === null ? (
-            <div className="card quiet stack">
-              <h2>New produce</h2>
-              <p>No profile for “{f.produce.trim()}” yet. Creating the lot asks the AI provider for one, or falls back to cautious generic values you can edit later.</p>
-            </div>
+          <div className="card quiet stack">
+            <h2>What happens next</h2>
+            <ol className="timeline">
+              <li><span className="dot now"><Icon name="truck" /></span><div><strong>Driver records the journey</strong><p className="small soft">Conditions update on the live trip screen.</p></div></li>
+              <li><span className="dot"><Icon name="building-2" /></span><div><strong>Warehouse receives it</strong><p className="small soft">Arrival freshness is saved with the mission.</p></div></li>
+              <li><span className="dot"><Icon name="store-2" /></span><div><strong>Retailer sees the proof</strong><p className="small soft">The final view includes condition history and sell-by guidance.</p></div></li>
+            </ol>
+          </div>
+          {preview ? <><h2>Freshness profile</h2><ProfileCard p={preview} /></> : preview === null ? (
+            <div className="card quiet stack"><h2>New produce</h2><p>A cautious profile will be created if no reference profile exists.</p></div>
           ) : (
-            <div className="card quiet stack">
-              <h2>How the estimate works</h2>
-              <p>Warm minutes use up shelf life faster, cold minutes slower, based on this produce's storage profile.</p>
-              <p className="small soft">Knocks, humidity and light are logged for the next stage. Only temperature changes the days left.</p>
-            </div>
+            <div className="card quiet stack"><h2>Freshness estimate</h2><p>Produce temperature drives the shelf-life range. Other readings explain journey conditions for the next role.</p></div>
           )}
         </aside>
       </div>

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Lot, Profile, Reading, Segment } from '../shared/types.ts';
+import type { JourneySnapshot, Location, LocationType, Lot, Profile, Reading, Segment } from '../shared/types.ts';
 
 export function openDb(file: string) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -34,6 +34,7 @@ export function openDb(file: string) {
       leg TEXT CHECK (leg IN ('farm_factory','factory_retail')),
       device_id TEXT, driver_name TEXT, assumed_temp_c REAL,
       shared_sensor INTEGER NOT NULL DEFAULT 0,
+      simulated INTEGER NOT NULL DEFAULT 0,
       started_at INTEGER NOT NULL, ended_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS seg_device_open ON segments(device_id) WHERE ended_at IS NULL;
@@ -54,6 +55,31 @@ export function openDb(file: string) {
       actor_name TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS custody_lot ON custody_events(lot_id, at);
+    -- The demo intentionally has a small, explicit supply chain.  These rows drive the route
+    -- dropdowns, rather than keeping locations in React components or accepting free text.
+    CREATE TABLE IF NOT EXISTS locations (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      type TEXT NOT NULL CHECK (type IN ('farm','factory','retailer'))
+    );
+    -- A hand-off snapshot is separate from the live estimate.  It preserves the condition and
+    -- freshness range that existed when the driver ended that transport leg.
+    CREATE TABLE IF NOT EXISTS journey_snapshots (
+      segment_id INTEGER PRIMARY KEY REFERENCES segments(id),
+      lot_id INTEGER NOT NULL REFERENCES lots(id),
+      recorded_at INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      days_left_low REAL,
+      days_left_high REAL,
+      dispatch_by_ts INTEGER,
+      stem_c REAL,
+      air_c REAL,
+      rh_pct REAL,
+      photo_adc REAL,
+      events INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL CHECK (source IN ('simulated','sensor'))
+    );
+    CREATE INDEX IF NOT EXISTS snapshot_lot ON journey_snapshots(lot_id, recorded_at DESC);
   `);
   db.exec('CREATE INDEX IF NOT EXISTS readings_device_ts ON readings(device_id, ts)');
   // Databases created before stem_alarm existed get the column added in place.
@@ -63,6 +89,16 @@ export function openDb(file: string) {
   // A shared sensor is deliberately explicit: readings can then be fanned out to every
   // lot travelling beside that sensor without changing the normal one-lot workflow.
   if (!segmentCols.some((c) => c.name === 'shared_sensor')) db.exec('ALTER TABLE segments ADD COLUMN shared_sensor INTEGER NOT NULL DEFAULT 0');
+  if (!segmentCols.some((c) => c.name === 'simulated')) db.exec('ALTER TABLE segments ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0');
+  // The three network locations are master data, not demo lots.  They make a blank installation
+  // immediately usable without inventing inventory or sensor history.
+  const haveLocation = db.prepare('SELECT 1 FROM locations LIMIT 1').get();
+  if (!haveLocation) {
+    const put = db.prepare('INSERT INTO locations (name, type) VALUES (?, ?)');
+    put.run('Farm', 'farm');
+    put.run('Factory', 'factory');
+    put.run('Retailer', 'retailer');
+  }
   return db;
 }
 
@@ -98,6 +134,18 @@ export const listProfiles = (db: Db) => db.prepare('SELECT * FROM profiles ORDER
 
 export const getLotByCode = (db: Db, code: string) => (db.prepare('SELECT * FROM lots WHERE code = ?').get(code) as Lot | undefined) ?? null;
 export const getLot = (db: Db, id: number) => (db.prepare('SELECT * FROM lots WHERE id = ?').get(id) as Lot | undefined) ?? null;
+
+export const listLocations = (db: Db, type?: LocationType) =>
+  (type
+    ? db.prepare('SELECT * FROM locations WHERE type = ? ORDER BY name').all(type)
+    : db.prepare('SELECT * FROM locations ORDER BY CASE type WHEN \'farm\' THEN 1 WHEN \'factory\' THEN 2 ELSE 3 END, name').all()
+  ) as unknown as Location[];
+
+export const getLocation = (db: Db, name: string, type?: LocationType) =>
+  ((type
+    ? db.prepare('SELECT * FROM locations WHERE name = ? COLLATE NOCASE AND type = ?').get(name, type)
+    : db.prepare('SELECT * FROM locations WHERE name = ? COLLATE NOCASE').get(name)
+  ) as Location | undefined) ?? null;
 
 const readingCols = 'ts, stem_c, air_c, rh_pct, photo_adc, shock_edge, tap_edge, tilt_state, stem_alarm, source';
 
@@ -154,3 +202,16 @@ export function insertReadings(db: Db, segmentId: number, deviceId: string, rs: 
   }
   return n;
 }
+
+export function saveJourneySnapshot(db: Db, snapshot: JourneySnapshot) {
+  db.prepare(`INSERT OR REPLACE INTO journey_snapshots
+    (segment_id, lot_id, recorded_at, state, days_left_low, days_left_high, dispatch_by_ts, stem_c, air_c, rh_pct, photo_adc, events, source)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    snapshot.segment_id, snapshot.lot_id, snapshot.recorded_at, snapshot.state,
+    snapshot.days_left_low, snapshot.days_left_high, snapshot.dispatch_by_ts,
+    snapshot.stem_c, snapshot.air_c, snapshot.rh_pct, snapshot.photo_adc, snapshot.events, snapshot.source,
+  );
+}
+
+export const latestJourneySnapshot = (db: Db, lotId: number) =>
+  (db.prepare('SELECT * FROM journey_snapshots WHERE lot_id = ? ORDER BY recorded_at DESC LIMIT 1').get(lotId) as JourneySnapshot | undefined) ?? null;

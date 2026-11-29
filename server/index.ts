@@ -3,13 +3,11 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { openDb } from './db.ts';
 import { handleApi, seedProfiles } from './app.ts';
-import { seedDemo } from './seed.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const dist = join(root, 'dist');
 const db = openDb(process.env.DB_FILE ?? join(root, 'data', 'lollyfresh.db'));
 seedProfiles(db);
-if (process.env.SEED !== '0') seedDemo(db);
 
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',

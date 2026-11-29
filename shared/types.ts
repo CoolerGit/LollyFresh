@@ -33,6 +33,15 @@ export interface Reading {
 
 export type SegmentKind = 'transit' | 'storage';
 export type Leg = 'farm_factory' | 'factory_retail';
+export type LocationType = 'farm' | 'factory' | 'retailer';
+
+/** A named place in the deliberately small demo network.  The UI reads these from the API; it
+ * never carries its own list of farms, factories or retailers. */
+export interface Location {
+  id: number;
+  name: string;
+  type: LocationType;
+}
 
 export interface Segment {
   id: number;
@@ -44,6 +53,8 @@ export interface Segment {
   assumed_temp_c: number | null;
   /** True when this lot shares a physical sensor with other co-located lots. */
   shared_sensor?: boolean | number;
+  /** True for a browser-generated condition stream.  Real ESP readings use false. */
+  simulated?: boolean | number;
   started_at: number;
   ended_at: number | null;
   readings: Reading[];
@@ -65,6 +76,24 @@ export interface Lot {
   initial_age_days: number;
   status: LotStatus;
   created_at: number;
+}
+
+/** Immutable record captured when a transport leg is ended.  Later readings or profile edits do
+ * not rewrite what the next role was told at hand-off. */
+export interface JourneySnapshot {
+  segment_id: number;
+  lot_id: number;
+  recorded_at: number;
+  state: FreshState;
+  days_left_low: number | null;
+  days_left_high: number | null;
+  dispatch_by_ts: number | null;
+  stem_c: number | null;
+  air_c: number | null;
+  rh_pct: number | null;
+  photo_adc: number | null;
+  events: number;
+  source: 'simulated' | 'sensor';
 }
 
 export interface HandlingEvent {

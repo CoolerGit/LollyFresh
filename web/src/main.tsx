@@ -11,7 +11,6 @@ import { LiveTrip } from './pages/LiveTrip.tsx';
 import { LotDetail } from './pages/LotDetail.tsx';
 import { Profiles } from './pages/Profiles.tsx';
 import { Forecasts } from './pages/Forecasts.tsx';
-import { Shipments } from './pages/Shipments.tsx';
 import { Trips } from './pages/Trips.tsx';
 import { Incoming } from './pages/Incoming.tsx';
 import { startBackgroundUpload } from './relay.ts';
@@ -19,20 +18,25 @@ import { startBackgroundUpload } from './relay.ts';
 type NavItem = { to: string; label: string; icon: IconName };
 /** Each role sees only the screens its job needs (ARCHITECTURE.md, role-specific surfaces). */
 const NAV: Record<Role, NavItem[]> = {
-  driver: [{ to: '/', label: 'My trips', icon: 'truck' }, { to: '/new', label: 'New pickup', icon: 'add' }],
+  driver: [{ to: '/', label: 'My missions', icon: 'truck' }, { to: '/new', label: 'New mission', icon: 'add' }],
   factory: [
     { to: '/', label: 'Overview', icon: 'home-4' }, { to: '/lots', label: 'Lots', icon: 'list-check' },
     { to: '/forecasts', label: 'Forecasts', icon: 'heartbeat' }, { to: '/profiles', label: 'Produce', icon: 'leaf' },
   ],
   retailer: [{ to: '/', label: 'Incoming', icon: 'store-2' }],
 };
-/** Pages outside a role's job send it home. Demo view only: the server does not enforce roles. */
-const ALLOWED: Partial<Record<Role, RegExp>> = { driver: /^\/(new|trip\/[\w-]+)$/, retailer: /^\/lots\/[\w-]+$/ };
+/** Preview roles deliberately expose only the work each person needs during the demo.  The server
+ * remains hardware-compatible and has no real sign-in system yet. */
+const ALLOWED: Partial<Record<Role, RegExp>> = {
+  driver: /^\/(new|trip\/[\w-]+)$/,
+  factory: /^\/(lots(?:\/[\w-]+)?|forecasts|profiles)$/,
+  retailer: /^\/lots\/[\w-]+$/,
+};
 
 function RoleSwitch() {
   const { role, setRole } = useRole();
   return (
-    <div className="seg role" role="group" aria-label="Demo view">
+    <div className="seg role" role="group" aria-label="Preview role">
       {(['driver', 'factory', 'retailer'] as Role[]).map((r) => <button key={r} aria-pressed={role === r} onClick={() => setRole(r)}>{ROLE_LABEL[r]}</button>)}
     </div>
   );
@@ -48,7 +52,6 @@ function route(path: string, role: Role): { el?: React.ReactNode; nav?: string; 
   if (p === '/new') return { el: <NewLot />, nav: '/new' };
   if (p === '/profiles') return { el: <Profiles />, nav: '/profiles' };
   if (p === '/forecasts') return { el: <Forecasts />, nav: '/forecasts' };
-  if (p === '/shipments') return { el: <Shipments />, nav: '/forecasts' };
   if ((m = p.match(/^\/trip\/([\w-]+)$/))) return { el: <LiveTrip code={m[1]} />, nav: '/', trip: true };
   if ((m = p.match(/^\/lots\/([\w-]+)$/))) return { el: <LotDetail code={m[1]} />, nav: role === 'retailer' ? '/' : '/lots' };
   return {
@@ -73,7 +76,7 @@ function App() {
         <Link to="/" className="brand" translate="no"><Logo />LollyFresh</Link>
         <nav aria-label="Main">{navLinks}</nav>
         <div className="foot">
-          <span className="small soft">Demo view</span>
+          <span className="small soft">Preview role</span>
           <RoleSwitch />
         </div>
       </aside>

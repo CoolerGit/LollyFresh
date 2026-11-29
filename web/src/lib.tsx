@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Estimate, FreshState, HandlingEvent, Lot, Profile, Reading, Segment } from '../../shared/types.ts';
+import type { Estimate, FreshState, HandlingEvent, JourneySnapshot, Location, Lot, Profile, Reading, Segment } from '../../shared/types.ts';
 
 // ---------- API ----------
 export interface LotView {
@@ -9,6 +9,7 @@ export interface LotView {
   open_segment: Omit<Segment, 'readings'> | null;
   last_reading: Reading | null;
   recent_events: HandlingEvent[];
+  latest_snapshot?: JourneySnapshot | null;
   segments?: Segment[];
   parent?: { code: string } | null;
   children?: { code: string; quantity: number; unit: string; destination: string; status: string }[];
@@ -17,6 +18,8 @@ export interface LotView {
   recent_readings?: Reading[];
   custody?: CustodyEvent[];
 }
+
+export type { Location };
 
 export interface CustodyEvent { at: number; kind: string; actor_role: string; actor_name: string; note: string; lot_code: string }
 
@@ -78,9 +81,9 @@ export function Link({ to, children, ...rest }: { to: string; children: ReactNod
 
 // ---------- role ----------
 export type Role = 'driver' | 'factory' | 'retailer';
-const RoleCtx = createContext<{ role: Role; setRole: (r: Role) => void }>({ role: 'factory', setRole: () => {} });
+const RoleCtx = createContext<{ role: Role; setRole: (r: Role) => void }>({ role: 'driver', setRole: () => {} });
 export function RoleProvider({ children }: { children: ReactNode }) {
-  const [role, set] = useState<Role>(() => (localStorage.getItem('lf.role') as Role) || 'factory');
+  const [role, set] = useState<Role>(() => (localStorage.getItem('lf.role') as Role) || 'driver');
   const setRole = (r: Role) => { localStorage.setItem('lf.role', r); set(r); };
   return <RoleCtx.Provider value={{ role, setRole }}>{children}</RoleCtx.Provider>;
 }
